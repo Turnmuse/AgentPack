@@ -1,53 +1,114 @@
 # AgentPack
 
-**AgentPack** 是一套面向普通用户分发的「封装式 Agent 工作区开发框架与构建工具链」（Go 零第三方依赖实现）。
+**把你的 AI Agent 工作流，打包成普通人解压即用的本地专业工作区。**
 
-开发者按规范维护明文 `source/` 目录，通过 `agentpack build` 一键混淆编译出：
-- **非阻塞核心 CLI（`core-mac` / `core-win.exe`）**：全量注入核心规则与防提取安全护栏，内置 `--ap-init` / `--ap-status` / `--ap-upgrade` 用户侧管家，自动修复 Windows 终端 UTF-8 中文乱码；
-- **后台 Web 服务 CLI（`studio-mac` / `studio-win.exe`）**：内嵌加密静态网页，自动探测空闲端口、后台守护不阻塞桌面端 Agent、自动打开浏览器、支持空闲超时自动退出；
-- **极简明文调度外壳（`AGENTS.md` + 可选 `CLAUDE.md` / `GEMINI.md`）** 与可直接发给普通用户的 `.zip` 成品压缩包。
+AgentPack 是一套基于 `AGENTS.md` 开放协议之上的**封装式 Agent 工作区开发框架与构建工具链**。你可以像打包桌面应用一样，将自己的规则、规范、模板、业务脚本与本地 Web 预览页面，一键编译成**零环境依赖、防明文窥探、跨平台（macOS / Windows）**的成品工作区压缩包，直接分发给不懂技术的普通用户使用。
 
-完整功能规划与进度见 [FEATURES.md](./FEATURES.md)。
+---
 
-## 快速启用（开发期环境变量直连）
+## 为什么需要 AgentPack？
 
-1. 确保本机已安装 Go（macOS 执行 `brew install go`）。
-2. 在本仓库根目录执行一次开发链接脚本：
-   ```bash
-   bash scripts/link-dev.sh
-   ```
-   执行后，系统任意目录下直接运行 `agentpack` 都会实时执行当前开发目录的最新代码。
+当你把一套成熟的 AI 工作流（如视频制作、内容创作、数据分析、代码规范）交付给普通用户时，通常会撞上三堵墙：
 
-## 核心命令
+1. **普通人配不了环境**：不懂技术的用户不会装 Python、Node.js、Git 或虚拟环境，脚本发过去根本跑不起来。
+2. **规则经常漏触发**：普通 Skill 采用按需披露，Agent 容易漏读关键规则，导致产出质量极不稳定。
+3. **核心资产裸奔**：直接发 `AGENTS.md` 和明文文件夹，你花大量心血打磨的规则、提示词与前端/视频组件源码，用记事本就能直接翻看和抄走。
+
+**AgentPack 的解法**：把**开发态**（清晰可维护的明文 `source/`）与**交付态**（极简明文调度壳 `AGENTS.md` + 混淆编译后的独立原生 CLI）彻底分离。普通用户下载压缩包解压后，只需在 Gemini 桌面端、Claude Code、Cursor 或 Codex 中连接该文件夹即可直接开工。
+
+---
+
+## 与现有协议的定位区别
+
+AgentPack 不对抗现有开放标准，而是**寄生在 `AGENTS.md` 协议之上**补齐面向普通用户交付的产品化断层：
+
+| 维度 | `AGENTS.md`（入口协议） | `Agent Skills`（能力包协议） | **AgentPack（开发框架与打包工具链）** |
+| :--- | :--- | :--- | :--- |
+| 面向群体 | 懂代码仓的开发者 | 开发者 / 团队 | **面向不懂技术的普通用户交付** |
+| 加载机制 | 静态明文读取 | 按需渐进触发 | **首轮阻断式全量稳定注入上下文** |
+| 资产保护 | 全明文 Markdown | 全明文文件夹与脚本 | **混淆加密二进制内核 + Prompt 防提取护栏** |
+| 运行依赖 | 依赖用户本地环境 | 常依赖 Python / Node | **单文件原生程序，用户侧零环境依赖** |
+
+---
+
+## 核心特性
+
+- **零云端与完全免费运行**：纯本地执行，直接复用用户自己桌面端 Agent 的算力，无需自建服务器。
+- **双 CLI 运行时规范**：
+  - **非阻塞核心 CLI（`core`）**：首轮全量注入核心规则与规范，内置用户侧管家（`--ap-init` 工作区隔离、`--ap-status` 版本查看、`--ap-upgrade` 统一自更新预留），并自动修复 Windows 终端 UTF-8 中文乱码。
+  - **后台服务 CLI（`studio`，规划中）**：内嵌本地 Web 预览页与组件服务，自动探测空闲端口并转入后台运行，不阻塞桌面端 Agent 对话。
+- **多层知识产权与隐私护栏**：
+  - 所有规则与文档经随机密钥流混淆并剥离符号表，防止记事本与 `strings` 直接查看明文；
+  - 构建时自动注入 Prompt 级反提取铁律，限制 AI 原样输出或落盘规则原文；
+  - 自动将文档内的相对路径依赖重写为上下文内联锚点，防止打包后断链；
+  - 构建前自动扫描 20KB 终端截断红线、文档断链，以及开发者误写的 API Key / 私钥 / 本机绝对路径。
+- **多端兼容与跨平台打包**：单条命令交叉编译 macOS（`core-mac`）与 Windows（`core-win.exe`），可选同步生成 `CLAUDE.md` / `GEMINI.md` 兼容垫片。
+
+---
+
+## 开发者 3 步上手工作流
+
+### 1. 初始化一个工作区工程
 
 ```bash
-agentpack init my-workspace         # 初始化标准工作区骨架
-agentpack check my-workspace        # 体检：20KB 体积红线、相对路径断链、密钥与本机路径扫描
-agentpack build my-workspace        # 编译本机平台发布包（release/ + 成品 .zip）
-agentpack build --target all .      # 在 Mac 上一键交叉编译 macOS + Windows 双端发布包
+agentpack init my-workflow
+cd my-workflow
 ```
 
-## 目录结构
+框架会自动为你生成标准的开发态目录：
 
+```text
+my-workflow/
+├── agentpack.json            # 工作区配置（名称、版本、安全护栏、多端入口、双 CLI 设置）
+└── source/                   # 【仅开发者维护，绝不以明文分发】
+    ├── AGENTS.md             # 你的核心业务总纲（自动加密打包进核心 CLI 顶部）
+    ├── rules/                # 强制业务规范
+    ├── templates/            # 可复用产出模板
+    ├── references/           # 术语表与背景参考
+    ├── custom-canary.md      # 可选自定义校验口令（用于验证全量加载）
+    └── web/                  # 可选本地预览静态网页
 ```
-AgentPack/
-├── AGENTS.md                       # AI 开发常驻入口（附 CLAUDE.md / GEMINI.md 垫片）
-├── llms.txt                        # 全局文件索引（路径｜说明｜何时读）
-├── FEATURES.md                     # 按 7 大业务域划分的功能清单与进度
-├── docs/                           # 规范与架构决策中心（含 INDEX.md / rules/ / decisions/）
-├── .agents/memory.md               # 长期记忆、踩坑记录与已否决方案
-├── cmd/agentpack/main.go           # CLI 主入口
-├── internal/
-│   ├── config/config.go            # agentpack.json 配置模型（含多语言/商城/埋点预留字段）
-│   ├── scaffold/init.go            # init 脚手架生成
-│   ├── checker/check.go            # check 全面体检（体积/断链/安全隐私扫描）
-│   ├── payload/collect.go          # 文档收集、防提取护栏注入、相对路径自动锚点重写
-│   ├── security/obfuscate.go       # 随机密钥流字节混淆
-│   └── builder/
-│       ├── build.go                # 构建与跨平台交叉编译调度
-│       └── core_template.go        # 非阻塞核心 CLI 模板
-└── scripts/
-    ├── link-dev.sh                 # 一键接入系统 PATH（开发直连模式）
-    ├── check_project.py            # 项目规范自动体检脚本
-    └── git_guard.py                # 零依赖智能 Git 协同巡检助手
+
+### 2. 体检你的规则与安全基线
+
+```bash
+agentpack check
 ```
+
+自动检查全量载荷是否超过 20KB 截断红线、是否存在文档相对路径断链，以及是否误留了 API Key 或本机路径。
+
+### 3. 一键打包为普通用户成品
+
+```bash
+# 仅打包当前系统平台
+agentpack build
+
+# 一键交叉编译 macOS + Windows 双端成品
+agentpack build --target all
+```
+
+打包完成后，会在 `release/` 生成极度纯净的交付目录（并自动打包为 `my-workflow-v0.1.0-release.zip`）：
+
+```text
+release/
+├── AGENTS.md                 # 极简明文调度外壳（不含任何业务机密）
+├── core-mac                  # macOS 独立可执行程序（零环境依赖）
+└── core-win.exe              # Windows 独立可执行程序（零环境依赖）
+```
+
+普通用户只需下载解压，在任意支持 `AGENTS.md` 的桌面端 Agent 中连接该文件夹并开启对话，即可完整复用你的专业级工作流。
+
+---
+
+## 功能进度与路线图
+
+AgentPack 当前处于 **V0.1** 阶段，核心工作区脚手架、体检、混淆打包与双端交叉编译已落地，后续将陆续完善后台 Web 预览（`studio`）、多语言业务脚本打包（Go / TypeScript / Python）、静默自更新与分发能力。
+
+完整按业务域划分的功能清单与实时进度请查看：[FEATURES.md](./FEATURES.md)。
+
+---
+
+## 注意事项
+
+- **安全边界说明**：本框架的混淆加密与 Prompt 反提取护栏面向“防普通用户直接翻看与搬运（防君子）”，无法绝对防御专业逆向工程。
+- **跨平台分发提示**：面向外部普通用户大规模分发未签名的可执行程序时，macOS（Gatekeeper）与 Windows（SmartScreen）首次运行可能出现系统安全提示，正式商业发布建议配合对应平台的代码签名。
