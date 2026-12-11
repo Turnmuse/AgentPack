@@ -1,0 +1,15 @@
+.DS_Store
+.dev-bin/
+.venv/
+.env
+.env.*
+bin/
+release/
+workspace/
+工作区/
+*.zip
+*.exe
+core-mac
+studio-mac
+__pycache__/
+*.pyc
