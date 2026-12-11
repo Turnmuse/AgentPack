@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -33,7 +34,8 @@ func (r *Report) HasErrors() bool {
 }
 
 var (
-	refPathRe = regexp.MustCompile(`(?:rules|templates|references)/[A-Za-z0-9._-]+\.md`)
+	refPathRe    = regexp.MustCompile(`(?:rules|templates|references)/[A-Za-z0-9._-]+\.md`)
+	actionNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 	secretPatterns = []struct {
 		name string
 		re   *regexp.Regexp
@@ -61,13 +63,16 @@ func Run(projectDir string) (*Report, error) {
 
 	report := &Report{Stats: stats}
 
-	// 1. 载荷体积红线检查（防终端截断）
-	if stats.PayloadBytes > cfg.CoreCLI.MaxBytes {
-		report.Issues = append(report.Issues, Issue{
-			Level:   "WARN",
-			File:    "agentpack.json",
-			Message: fmt.Sprintf("全量载荷大小 %d 字节超过安全上限 %d 字节（%dKB），部分桌面端 Agent 可能截断终端输出，建议精简规则或拆分按需子命令", stats.PayloadBytes, cfg.CoreCLI.MaxBytes, cfg.CoreCLI.MaxBytes/1024),
-		})
+	// 1. 载荷自动分片评估（不强行限制总大小；仅在分片超过 5 片影响首轮启动速度时告警）
+	if cfg.CoreCLI.MaxBytes > 0 && stats.PayloadBytes > cfg.CoreCLI.MaxBytes {
+		estParts := (stats.PayloadBytes + cfg.CoreCLI.MaxBytes - 1) / cfg.CoreCLI.MaxBytes
+		if estParts > 5 {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "WARN",
+				File:    "agentpack.json",
+				Message: fmt.Sprintf("全量载荷 %d 字节将自动分为约 %d 片加载（单片上限 %d 字节），分片超过 5 片可能拖慢首轮响应，建议将低频长文档拆为按需规范", stats.PayloadBytes, estParts, cfg.CoreCLI.MaxBytes),
+			})
+		}
 	}
 	if stats.TotalDocs == 0 {
 		report.Issues = append(report.Issues, Issue{
@@ -140,10 +145,13 @@ func Run(projectDir string) (*Report, error) {
 		return nil
 	})
 
-	// 4. 禁止嵌套套壳打包检测（防对其他开发者的已编译 AgentPack CLI 进行二次打包）
+	// 4. 多语言业务动作体检（actions）
+	checkActions(projectDir, cfg, report)
+
+	// 5. 禁止嵌套套壳打包检测（防对其他开发者的已编译 AgentPack CLI 进行二次打包）
 	detectNestedAgentPack(projectDir, cfg, report)
 
-	// 5. Studio Web 目录检查
+	// 6. Studio Web 目录检查
 	if cfg.StudioCLI.Enabled {
 		webDir := filepath.Join(sourceRoot, cfg.StudioCLI.WebDir)
 		indexPath := filepath.Join(webDir, "index.html")
@@ -157,6 +165,111 @@ func Run(projectDir string) (*Report, error) {
 	}
 
 	return report, nil
+}
+
+// checkActions 校验 agentpack.json 中声明的多语言业务动作（名称、runtime、入口路径与本机打包工具链）
+func checkActions(projectDir string, cfg *config.Config, report *Report) {
+	seen := make(map[string]bool, len(cfg.Actions))
+	home, _ := os.UserHomeDir()
+
+	for idx, act := range cfg.Actions {
+		loc := fmt.Sprintf("agentpack.json#actions[%d]", idx)
+		name := strings.TrimSpace(act.Name)
+		if name == "" {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: "业务动作缺少 name 字段",
+			})
+			continue
+		}
+		if !actionNameRe.MatchString(name) {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("业务动作名称 %q 不合法，仅支持字母/数字开头及字母、数字、下划线、短横线", name),
+			})
+		}
+		if seen[name] {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("检测到重复的业务动作名称 %q", name),
+			})
+		}
+		seen[name] = true
+
+		entry := strings.TrimSpace(act.Entry)
+		if entry == "" {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("业务动作 %q 缺少 entry 入口路径", name),
+			})
+		} else {
+			absEntry := entry
+			if !filepath.IsAbs(absEntry) {
+				absEntry = filepath.Join(projectDir, absEntry)
+			}
+			if _, err := os.Stat(absEntry); err != nil {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "ERROR",
+					File:    entry,
+					Message: fmt.Sprintf("业务动作 %q 的入口文件或目录不存在", name),
+				})
+			}
+		}
+
+		rt := strings.ToLower(strings.TrimSpace(act.Runtime))
+		switch rt {
+		case "go":
+			if !hasExecutable("go", "/opt/homebrew/bin/go", "/usr/local/go/bin/go") {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "WARN",
+					File:    loc,
+					Message: fmt.Sprintf("动作 %q 需要 Go 编译器，当前环境未检测到 go 命令", name),
+				})
+			}
+		case "ts", "js":
+			if !hasExecutable("bun", "/opt/homebrew/bin/bun", filepath.Join(home, ".bun", "bin", "bun")) {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "WARN",
+					File:    loc,
+					Message: fmt.Sprintf("动作 %q（runtime=%s）打包需要 Bun，未检测到 bun（建议 brew install oven-sh/bun/bun）", name, rt),
+				})
+			}
+		case "python", "py":
+			hasPyI := hasExecutable("pyinstaller", "/opt/homebrew/bin/pyinstaller", "/usr/local/bin/pyinstaller")
+			hasNuitka := hasExecutable("nuitka", "/opt/homebrew/bin/nuitka", "/usr/local/bin/nuitka")
+			if !hasPyI && !hasNuitka {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "WARN",
+					File:    loc,
+					Message: fmt.Sprintf("动作 %q（runtime=%s）打包需要 PyInstaller 或 Nuitka，未检测到（建议 pip install pyinstaller）", name, rt),
+				})
+			}
+		default:
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("业务动作 %q 使用了不支持的 runtime %q（仅支持 go / ts / js / python）", name, act.Runtime),
+			})
+		}
+	}
+}
+
+func hasExecutable(name string, fallbacks ...string) bool {
+	if _, err := exec.LookPath(name); err == nil {
+		return true
+	}
+	for _, c := range fallbacks {
+		if c != "" {
+			if _, err := os.Stat(c); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // detectNestedAgentPack 检测当前目录或 source/ 中是否已包含其他开发者的 AgentPack 编译产物（禁止无限套壳打包）

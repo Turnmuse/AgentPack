@@ -110,7 +110,7 @@ release/
 
 ## Roadmap & Status
 
-AgentPack is currently in **V0.1**. See the full domain-organized feature checklist and progress in [FEATURES.md](./FEATURES.md).
+AgentPack is currently in **V0.1**. 
 
 ## Notes
 

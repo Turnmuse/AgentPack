@@ -4,6 +4,7 @@
 .env
 .env.*
 bin/
+dist/
 release/
 workspace/
 工作区/

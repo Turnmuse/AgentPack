@@ -1,0 +1,4 @@
+release/
+*.zip
+.agentpack/
+.DS_Store

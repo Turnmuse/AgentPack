@@ -116,8 +116,6 @@ release/
 
 AgentPack 当前处于 **V0.1** 阶段，核心工作区脚手架、体检、混淆打包、日志排障与双端交叉编译已落地，后续将陆续完善后台 Web 预览（`studio`）、多语言业务脚本打包（Go / TypeScript / Python）、静默自更新与分发能力。
 
-完整按业务域划分的功能清单与实时进度请查看：[FEATURES.md](./FEATURES.md)。
-
 ---
 
 ## 注意事项

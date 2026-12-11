@@ -1,0 +1,8 @@
+{
+  "defaultDeveloperPlugins": [
+    "workflow-asset-builder"
+  ],
+  "defaultEndUserPlugins": [
+    "workflow-asset-builder"
+  ]
+}

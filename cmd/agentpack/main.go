@@ -11,6 +11,7 @@ import (
 	"agentpack/internal/builder"
 	"agentpack/internal/checker"
 	"agentpack/internal/logger"
+	"agentpack/internal/plugin"
 	"agentpack/internal/scaffold"
 )
 
@@ -19,11 +20,15 @@ const version = "0.1.0"
 func printUsage() {
 	fmt.Printf("AgentPack v%s — 面向普通用户分发的封装式 Agent 工作区开发框架\n\n", version)
 	fmt.Println("Usage:")
-	fmt.Println("  agentpack [--verbose] init [dir]          初始化符合 AI 工作区规范的工程骨架")
-	fmt.Println("  agentpack [--verbose] check [dir]         体检工作区（20KB 红线、断链、frontmatter、密钥扫描）")
-	fmt.Println("  agentpack [--verbose] build [flags] [dir] 混淆编译核心 CLI 与成品 zip")
-	fmt.Println("    --target native|mac|win|all             目标平台（默认 native）")
-	fmt.Println("  agentpack logs                            查看本机最近排障日志路径与末尾内容")
+	fmt.Println("  agentpack [--verbose] init [dir]             通过内置插件模板初始化工作区骨架")
+	fmt.Println("  agentpack [--verbose] check [dir]            体检工作区（20KB 红线、断链、密钥与动作校验）")
+	fmt.Println("  agentpack [--verbose] build [flags] [dir]    混淆编译核心 CLI 与成品 zip")
+	fmt.Println("    --target native|mac|win|all                目标平台（默认 native）")
+	fmt.Println("  agentpack plugin list                        列出所有内置 Agent 插件")
+	fmt.Println("  agentpack plugin check                       校验所有内置插件的清单与保留路径红线")
+	fmt.Println("  agentpack plugin rules <id> [topic]          按需输出指定插件的主规范或子主题剧本")
+	fmt.Println("  agentpack plugin apply <id> [dir]            按需实例化指定插件模板（不覆盖已有文件）")
+	fmt.Println("  agentpack logs                               查看本机最近排障日志路径与末尾内容")
 	fmt.Println("  agentpack version                         查看版本")
 	fmt.Println("  agentpack help                            查看帮助")
 }
@@ -142,6 +147,10 @@ func main() {
 		fmt.Printf("  - 载荷大小:                    %d 字节（%d 字符）\n", res.Stats.PayloadBytes, res.Stats.PayloadChars)
 		fmt.Println("========================================================")
 
+	case "plugin":
+		handlePluginCmd(args[1:])
+		logger.Info("command_done", "cmd", cmd, "elapsed_ms", time.Since(start).Milliseconds())
+
 	case "logs":
 		p := logger.LogPath()
 		if p == "" {
@@ -180,6 +189,111 @@ func printStats(rep *checker.Report) {
 	fmt.Printf("文档统计: 总计 %d 份（规范 %d 份 / %d 条条款，模板 %d 份，参考 %d 份）\n",
 		rep.Stats.TotalDocs, rep.Stats.RuleFiles, rep.Stats.ClauseCount, rep.Stats.TemplateFiles, rep.Stats.ReferenceFiles)
 	fmt.Printf("载荷大小: %d 字节（%d 字符）\n", rep.Stats.PayloadBytes, rep.Stats.PayloadChars)
+}
+
+func handlePluginCmd(subArgs []string) {
+	if len(subArgs) < 1 {
+		fmt.Fprintln(os.Stderr, "用法: agentpack plugin <list | check | rules <id> [topic] | apply <id> [dir]>")
+		os.Exit(1)
+	}
+	switch subArgs[0] {
+	case "check":
+		issues := plugin.ValidateAll()
+		if len(issues) == 0 {
+			fmt.Println("内置插件校验通过：所有插件均符合保留路径与清单规范。")
+			return
+		}
+		hasErr := false
+		for _, iss := range issues {
+			fmt.Printf("[%s] (%s) %s: %s\n", iss.Level, iss.Plugin, iss.Path, iss.Message)
+			if iss.Level == "ERROR" {
+				hasErr = true
+			}
+		}
+		if hasErr {
+			fatal("plugin check", fmt.Errorf("插件规范校验存在阻塞性 ERROR 项"))
+		}
+	case "list":
+		list, err := plugin.List("")
+		if err != nil {
+			fatal("plugin list", err)
+		}
+		reg, _ := plugin.LoadRegistry()
+		devDef := map[string]bool{}
+		userDef := map[string]bool{}
+		if reg != nil {
+			for _, id := range reg.DefaultDeveloperPlugins {
+				devDef[id] = true
+			}
+			for _, id := range reg.DefaultEndUserPlugins {
+				userDef[id] = true
+			}
+		}
+		fmt.Printf("内置 Agent 插件（共 %d 个）：\n", len(list))
+		for _, m := range list {
+			var tags []string
+			if devDef[m.ID] {
+				tags = append(tags, "默认开发模板")
+			}
+			if userDef[m.ID] {
+				tags = append(tags, "默认内置用户侧")
+			}
+			tagStr := ""
+			if len(tags) > 0 {
+				tagStr = " [" + strings.Join(tags, " / ") + "]"
+			}
+			fmt.Printf("  - %s (v%s, audience=%s)%s: %s\n", m.ID, m.Version, m.Audience, tagStr, m.Summary)
+		}
+	case "rules":
+		if len(subArgs) < 2 {
+			fmt.Fprintln(os.Stderr, "用法: agentpack plugin rules <plugin-id> [topic]")
+			os.Exit(1)
+		}
+		topic := ""
+		if len(subArgs) >= 3 {
+			topic = subArgs[2]
+		}
+		vars := map[string]string{
+			"PROJECT_NAME": "MyProject",
+			"VERSION":      version,
+			"DATE":         time.Now().Format("2006-01-02"),
+		}
+		text, err := plugin.ReadRuleTopic(subArgs[1], topic, false, vars)
+		if err != nil {
+			fatal("plugin rules", err)
+		}
+		if text == "" {
+			fmt.Printf("插件 %q 未包含面向开发者的规则文档。\n", subArgs[1])
+			return
+		}
+		fmt.Println(text)
+	case "apply":
+		if len(subArgs) < 2 {
+			fmt.Fprintln(os.Stderr, "用法: agentpack plugin apply <plugin-id> [dir]")
+			os.Exit(1)
+		}
+		dir := "."
+		if len(subArgs) >= 3 {
+			dir = subArgs[2]
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			fatal("plugin apply", err)
+		}
+		vars := map[string]string{
+			"PROJECT_NAME": filepath.Base(absDir),
+			"VERSION":      version,
+			"DATE":         time.Now().Format("2006-01-02"),
+		}
+		created, skipped, err := plugin.ApplyTemplates(subArgs[1], absDir, false, vars, false)
+		if err != nil {
+			fatal("plugin apply", err)
+		}
+		fmt.Printf("插件 %s 模板已应用到 %s（新增 %d 个文件，跳过已存在 %d 个文件）\n", subArgs[1], absDir, len(created), len(skipped))
+	default:
+		fmt.Fprintf(os.Stderr, "未知 plugin 子命令: %s\n", subArgs[0])
+		os.Exit(1)
+	}
 }
 
 func fatal(cmd string, err error) {

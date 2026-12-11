@@ -19,7 +19,7 @@ type Config struct {
 	ReleaseDir  string          `json:"releaseDir"`
 	CoreCLI     CoreCLIConfig   `json:"coreCli"`
 	StudioCLI   StudioCLIConfig `json:"studioCli"`
-	Targets     []string        `json:"targets"` // 入口垫片：agents, claude, gemini
+	Targets     []string        `json:"targets"` // 入口文件：统一仅使用 agents（AGENTS.md）
 	Security    SecurityConfig  `json:"security"`
 	Actions     []ActionConfig  `json:"actions,omitempty"`   // V0.2 预留：多语言业务动作（go/ts/python）
 	Registry    RegistryConfig  `json:"registry,omitempty"`  // 未来预留：C 端商城发布与自更新
@@ -39,17 +39,19 @@ type StudioCLIConfig struct {
 }
 
 type SecurityConfig struct {
-	InjectAntiExtract bool `json:"injectAntiExtract"` // 是否在 --load-all 头部自动注入防提取护栏
+	InjectAntiExtract bool `json:"injectAntiExtract"` // 是否在 --load 头部自动注入防提取护栏
 	RewriteLocalLinks bool `json:"rewriteLocalLinks"` // 是否自动改写 Markdown 相对路径依赖
 	ScanSecrets       bool `json:"scanSecrets"`       // check 时是否扫描密钥与本机路径泄露
 }
 
-// ActionConfig 预留：支持多语言业务代码打包
+// ActionConfig 定义多语言业务动作（支持 go / ts / js / python）
 type ActionConfig struct {
-	Name      string `json:"name"`
-	Runtime   string `json:"runtime"` // go | ts | python
-	Entry     string `json:"entry"`
-	Obfuscate bool   `json:"obfuscate,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Runtime     string `json:"runtime"` // go | ts | js | python
+	Entry       string `json:"entry"`   // 源码文件或 Go 包目录（相对项目根目录）
+	Args        string `json:"args,omitempty"`
+	Obfuscate   bool   `json:"obfuscate,omitempty"`
 }
 
 // RegistryConfig 预留：C 端平台商城与统一自更新 manifest

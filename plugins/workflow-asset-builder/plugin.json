@@ -1,0 +1,11 @@
+{
+  "id": "workflow-asset-builder",
+  "name": "Workflow Asset Builder",
+  "version": "1.0.0",
+  "summary": "完整版工作区资产化、老项目 8 维体检与非破坏性整改、长对话提规则、脚本化隔离与大白话 Git 协同协议",
+  "audience": "both",
+  "userIgnore": [
+    "templates/.gitignore",
+    "rules/dev-only.md"
+  ]
+}
