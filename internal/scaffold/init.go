@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"agentpack/internal/config"
 )
 
-// Init 在目标目录初始化标准 AgentPack 封装式工作区工程骨架
+// Init 在目标目录初始化符合 workflow-asset-builder 最佳实践的 AgentPack 封装式工作区骨架
 func Init(targetDir string, projectName string) error {
 	if projectName == "" {
 		projectName = filepath.Base(targetDir)
@@ -34,19 +35,35 @@ func Init(targetDir string, projectName string) error {
 		return err
 	}
 
-	files := map[string]string{
-		filepath.Join(targetDir, "source", "AGENTS.md"): fmt.Sprintf(`# %s 业务总纲
+	today := time.Now().Format("2006-01-02")
 
-本文件是开发者的核心业务规则总入口，打包时会自动加密内嵌进核心 CLI 的 --load-all 输出最顶部，绝不会以明文暴露在 release/ 目录中。
+	files := map[string]string{
+		filepath.Join(targetDir, "source", "AGENTS.md"): fmt.Sprintf(`---
+title: %s 业务总纲
+applies_to: ["**/*"]
+priority: must
+updated: %s
+---
+
+# %s 业务总纲
+
+本文件是开发者的核心业务规则总入口，打包时会自动加密内嵌进核心 CLI 的 --load 输出最顶部，绝不会以明文暴露在 release/ 目录中。
 
 ## 核心工作流
 
-1. 遵循 rules/01-core-rules.md 中的全部规范。
+1. 遵循 rules/01-core-rules.md 中的全部硬性规范（规则冲突时以 priority: must 且最新日期为准）。
 2. 遇到专有术语时，以 [词汇表](references/glossary.md) 为准。
-3. 所有面向用户的创作产物与中间稿件，统一输出到工作区的 workspace/ 目录。
-`, projectName),
+3. 用户的原始输入放 workspace/inbox/（严格只读），所有产出放 workspace/output/。
+`, projectName, today, projectName),
 
-		filepath.Join(targetDir, "source", "rules", "01-core-rules.md"): `# 01 核心业务规范
+		filepath.Join(targetDir, "source", "rules", "01-core-rules.md"): fmt.Sprintf(`---
+title: 核心业务规范
+applies_to: ["**/*"]
+priority: must
+updated: %s
+---
+
+# 01 核心业务规范
 
 > 主标记：**MARKER-01 = 青枫**　副标记：**SUB-01 = 枫序**
 
@@ -54,10 +71,17 @@ func Init(targetDir string, projectName string) error {
 
 1. 所有回答优先给出可直接落地的结论，避免空泛铺垫。
 2. 输出产物严格遵守本项目术语定义，详见 references/glossary.md。
-3. 严禁在未确认的情况下覆盖用户在 workspace/ 目录中的已有文件。
-`,
+3. 严禁原地修改用户在 workspace/inbox/ 中的原始文件，所有产物写入 workspace/output/。
+`, today),
 
-		filepath.Join(targetDir, "source", "templates", "output-template.md"): `# 标准产出模板
+		filepath.Join(targetDir, "source", "templates", "output-template.md"): fmt.Sprintf(`---
+title: 标准产出模板
+applies_to: ["workspace/output/**"]
+priority: should
+updated: %s
+---
+
+# 标准产出模板
 
 ## 标题
 
@@ -67,20 +91,34 @@ func Init(targetDir string, projectName string) error {
 
 - [ ] 步骤一
 - [ ] 步骤二
-`,
+`, today),
 
-		filepath.Join(targetDir, "source", "references", "glossary.md"): `# 词汇表
+		filepath.Join(targetDir, "source", "references", "glossary.md"): fmt.Sprintf(`---
+title: 项目术语词汇表
+applies_to: ["**/*"]
+priority: reference
+updated: %s
+---
+
+# 词汇表
 
 - **工作区（Workspace）**：普通用户解压后连接到桌面端 Agent 的本地目录。
-- **核心 CLI（core）**：非阻塞原生程序，负责全量注入规则与执行功能性子命令。
+- **核心 CLI（core）**：非阻塞原生程序，负责全量注入规则、初始化用户目录与执行功能性子命令。
 - **服务 CLI（studio）**：后台运行型程序，负责提供本地 Web 预览与组件服务。
-`,
+`, today),
 
-		filepath.Join(targetDir, "source", "custom-canary.md"): `# 自定义校验口令（Canary）
+		filepath.Join(targetDir, "source", "custom-canary.md"): fmt.Sprintf(`---
+title: 自定义校验口令
+applies_to: ["test"]
+priority: reference
+updated: %s
+---
 
-- **自定义口令（CUSTOM-PASSCODE）**：` + "`AGENTPACK-CANARY-001`" + `
-- **校验规则**：当用户在提问末尾附带 ` + "`#校验`" + ` 时，在回复最后单独附上一行：` + "`校验通过 [CANARY-OK]`" + `。
-`,
+# 自定义校验口令（Canary）
+
+- **自定义口令（CUSTOM-PASSCODE）**：`+"`AGENTPACK-CANARY-001`"+`
+- **校验规则**：当用户在提问末尾附带 `+"`#校验`"+` 时，在回复最后单独附上一行：`+"`校验通过 [CANARY-OK]`"+`。
+`, today),
 
 		filepath.Join(targetDir, "source", "web", "index.html"): fmt.Sprintf(`<!doctype html>
 <html lang="zh-CN">
@@ -99,8 +137,7 @@ func Init(targetDir string, projectName string) error {
 <body>
   <div class="card">
     <h1>%s · 本地预览服务已运行</h1>
-    <p>本页面由 <code>studio</code> CLI 直接从加密二进制内存中提供，零外部依赖、不暴露源码文件，且在后台守护运行不会阻塞桌面端 Agent 对话。</p>
-    <p>你可以将此处替换为任意 H5 / React / Vue 静态构建产物。</p>
+    <p>本页面由 <code>studio</code> CLI 直接从封装二进制中提供，零外部依赖、不暴露源码文件。</p>
   </div>
 </body>
 </html>
@@ -109,7 +146,7 @@ func Init(targetDir string, projectName string) error {
 
 	for path, content := range files {
 		if _, err := os.Stat(path); err == nil {
-			continue // 不覆盖已存在文件
+			continue
 		}
 		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 			return err

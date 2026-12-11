@@ -1,114 +1,118 @@
+**English** | [简体中文](./README_CN.md)
+
 # AgentPack
 
-**把你的 AI Agent 工作流，打包成普通人解压即用的本地专业工作区。**
+**Package your AI Agent workflows into zero-setup, protected local workspaces for everyday users.**
 
-AgentPack 是一套基于 `AGENTS.md` 开放协议之上的**封装式 Agent 工作区开发框架与构建工具链**。你可以像打包桌面应用一样，将自己的规则、规范、模板、业务脚本与本地 Web 预览页面，一键编译成**零环境依赖、防明文窥探、跨平台（macOS / Windows）**的成品工作区压缩包，直接分发给不懂技术的普通用户使用。
-
----
-
-## 为什么需要 AgentPack？
-
-当你把一套成熟的 AI 工作流（如视频制作、内容创作、数据分析、代码规范）交付给普通用户时，通常会撞上三堵墙：
-
-1. **普通人配不了环境**：不懂技术的用户不会装 Python、Node.js、Git 或虚拟环境，脚本发过去根本跑不起来。
-2. **规则经常漏触发**：普通 Skill 采用按需披露，Agent 容易漏读关键规则，导致产出质量极不稳定。
-3. **核心资产裸奔**：直接发 `AGENTS.md` 和明文文件夹，你花大量心血打磨的规则、提示词与前端/视频组件源码，用记事本就能直接翻看和抄走。
-
-**AgentPack 的解法**：把**开发态**（清晰可维护的明文 `source/`）与**交付态**（极简明文调度壳 `AGENTS.md` + 混淆编译后的独立原生 CLI）彻底分离。普通用户下载压缩包解压后，只需在 Gemini 桌面端、Claude Code、Cursor 或 Codex 中连接该文件夹即可直接开工。
+AgentPack is an **encapsulated Agent Workspace development framework and build toolchain** built on top of the open `AGENTS.md` standard. Like packaging a desktop app, it lets developers author rules, templates, scripts, and local web UIs in a clean `source/` directory and compile them into a **zero-dependency, tamper-resistant, cross-platform (macOS / Windows)** workspace bundle that non-technical users can unzip and use immediately.
 
 ---
 
-## 与现有协议的定位区别
+## Why AgentPack?
 
-AgentPack 不对抗现有开放标准，而是**寄生在 `AGENTS.md` 协议之上**补齐面向普通用户交付的产品化断层：
+Delivering a professional AI workflow (video production, content creation, data analysis, engineering SOPs) to non-technical users hits three walls:
 
-| 维度 | `AGENTS.md`（入口协议） | `Agent Skills`（能力包协议） | **AgentPack（开发框架与打包工具链）** |
+1. **Environment friction**: Everyday users cannot set up Python, Node.js, Git, or virtual environments.
+2. **Unreliable rule triggering**: On-demand skills frequently miss critical rules, leading to inconsistent outputs.
+3. **Zero IP protection**: Plain-text `AGENTS.md` folders expose all prompts, domain rules, and component code to trivial copying.
+
+**How AgentPack solves it**: It cleanly separates the **authoring workspace** (structured plain-text `source/`) from the **distribution bundle** (a minimal `AGENTS.md` bootstrapper + obfuscated native CLI binaries). End users simply unzip the package and open the folder in Gemini Desktop, Claude Code, Cursor, or Codex.
+
+---
+
+## Built-in Best Practices (Powered by Workspace Asset Engineering)
+
+Beyond packaging, AgentPack embeds battle-tested AI workspace engineering practices on **both sides**:
+
+- **For Developers (`agentpack init` & `check`)**: Automatically scaffolds a structured rule/guide/decision hierarchy with YAML `frontmatter` (`title`, `applies_to`, `priority`, `updated`), checks 20KB stdout truncation limits, detects broken internal links, and scans for accidental API keys or local path leaks.
+- **For End Users (Built-in Universal Rules & `--ap-init`)**: Automatically equips every distributed workspace with universal AI safeguards—read-only original inputs (`workspace/inbox/`), isolated outputs (`workspace/output/`), large-file interception, personal long-term memory (`.agents/memory.md`), clear change summaries, and local diagnostic logs (`--ap-logs`).
+
+---
+
+## Comparison with Existing Standards
+
+AgentPack builds **on top of `AGENTS.md`** rather than competing with open protocols:
+
+| Dimension | `AGENTS.md` (Entry Protocol) | `Agent Skills` (Skill Protocol) | **AgentPack (Framework & Toolchain)** |
 | :--- | :--- | :--- | :--- |
-| 面向群体 | 懂代码仓的开发者 | 开发者 / 团队 | **面向不懂技术的普通用户交付** |
-| 加载机制 | 静态明文读取 | 按需渐进触发 | **首轮阻断式全量稳定注入上下文** |
-| 资产保护 | 全明文 Markdown | 全明文文件夹与脚本 | **混淆加密二进制内核 + Prompt 防提取护栏** |
-| 运行依赖 | 依赖用户本地环境 | 常依赖 Python / Node | **单文件原生程序，用户侧零环境依赖** |
+| Target Audience | Developers | Developers / Teams | **Non-technical end users (unzip & go)** |
+| Context Loading | Static plain-text read | On-demand progressive disclosure | **First-turn blocking full context injection** |
+| Asset Protection | Plain Markdown | Plain folders & scripts | **Obfuscated native binaries + anti-extract guardrails** |
+| Runtime Dependencies | Host dev environment | Often Python / Node.js | **Single native binary, zero host dependencies** |
+| Built-in Workspace Ops | None | None | **Workspace isolation, user memory, logs & self-update** |
 
 ---
 
-## 核心特性
+## Key Features
 
-- **零云端与完全免费运行**：纯本地执行，直接复用用户自己桌面端 Agent 的算力，无需自建服务器。
-- **双 CLI 运行时规范**：
-  - **非阻塞核心 CLI（`core`）**：首轮全量注入核心规则与规范，内置用户侧管家（`--ap-init` 工作区隔离、`--ap-status` 版本查看、`--ap-upgrade` 统一自更新预留），并自动修复 Windows 终端 UTF-8 中文乱码。
-  - **后台服务 CLI（`studio`，规划中）**：内嵌本地 Web 预览页与组件服务，自动探测空闲端口并转入后台运行，不阻塞桌面端 Agent 对话。
-- **多层知识产权与隐私护栏**：
-  - 所有规则与文档经随机密钥流混淆并剥离符号表，防止记事本与 `strings` 直接查看明文；
-  - 构建时自动注入 Prompt 级反提取铁律，限制 AI 原样输出或落盘规则原文；
-  - 自动将文档内的相对路径依赖重写为上下文内联锚点，防止打包后断链；
-  - 构建前自动扫描 20KB 终端截断红线、文档断链，以及开发者误写的 API Key / 私钥 / 本机绝对路径。
-- **多端兼容与跨平台打包**：单条命令交叉编译 macOS（`core-mac`）与 Windows（`core-win.exe`），可选同步生成 `CLAUDE.md` / `GEMINI.md` 兼容垫片。
+- **100% Local & Zero Cloud Cost**: Runs entirely on the user's machine and reuses their own desktop Agent's compute.
+- **Dual-CLI Runtime Architecture**:
+  - **Non-blocking Core CLI (`core`)**: Injects full rules on turn 1, executes deterministic actions, ships built-in workspace management (`--ap-init`, `--ap-status`, `--ap-logs`, `--ap-upgrade`), and automatically enforces UTF-8 (`CP 65001`) on Windows consoles.
+  - **Background Service CLI (`studio`, planned)**: Serves embedded local web previews and UI components on an ephemeral port in the background without blocking desktop Agent terminals.
+- **Layered Security & Privacy**:
+  - 32-byte random keystream obfuscation + stripped symbols (`-trimpath -ldflags="-s -w"`);
+  - Automatic prompt-level anti-extraction guardrails injected at build time;
+  - Automatic rewriting of relative doc paths into inline `[DOC: path]` anchors so Agents never fail looking for hidden files on disk;
+  - Pre-build secret & broken-link scanning.
+- **Cross-Platform Packaging**: Cross-compile `core-mac` and `core-win.exe` in a single command, with optional `CLAUDE.md` / `GEMINI.md` compatibility shims.
 
 ---
 
-## 开发者 3 步上手工作流
+## 3-Step Developer Workflow
 
-### 1. 初始化一个工作区工程
+### 1. Initialize a Workspace Project
 
 ```bash
 agentpack init my-workflow
 cd my-workflow
 ```
 
-框架会自动为你生成标准的开发态目录：
-
 ```text
 my-workflow/
-├── agentpack.json            # 工作区配置（名称、版本、安全护栏、多端入口、双 CLI 设置）
-└── source/                   # 【仅开发者维护，绝不以明文分发】
-    ├── AGENTS.md             # 你的核心业务总纲（自动加密打包进核心 CLI 顶部）
-    ├── rules/                # 强制业务规范
-    ├── templates/            # 可复用产出模板
-    ├── references/           # 术语表与背景参考
-    ├── custom-canary.md      # 可选自定义校验口令（用于验证全量加载）
-    └── web/                  # 可选本地预览静态网页
+├── agentpack.json            # Project config (name, version, security, targets, dual-CLI)
+└── source/                   # [Authoring only — never shipped as plain text]
+    ├── AGENTS.md             # Your master workflow overview (embedded at top of core CLI)
+    ├── rules/                # Hard domain rules (with YAML frontmatter)
+    ├── templates/            # Reusable output templates
+    ├── references/           # Glossary & domain references
+    ├── custom-canary.md      # Optional verification passcode for blind context testing
+    └── web/                  # Optional local preview static web assets
 ```
 
-### 2. 体检你的规则与安全基线
+### 2. Run Pre-Build Quality & Security Checks
 
 ```bash
 agentpack check
 ```
 
-自动检查全量载荷是否超过 20KB 截断红线、是否存在文档相对路径断链，以及是否误留了 API Key 或本机路径。
+Checks the 20KB truncation budget, YAML frontmatter completeness, relative doc links, and potential API key or local path leaks.
 
-### 3. 一键打包为普通用户成品
+### 3. Build Cross-Platform End-User Bundles
 
 ```bash
-# 仅打包当前系统平台
+# Build for current OS
 agentpack build
 
-# 一键交叉编译 macOS + Windows 双端成品
+# Cross-compile macOS + Windows in one command
 agentpack build --target all
 ```
 
-打包完成后，会在 `release/` 生成极度纯净的交付目录（并自动打包为 `my-workflow-v0.1.0-release.zip`）：
+Generates a clean `release/` folder and a ready-to-share `my-workflow-v0.1.0-release.zip`:
 
 ```text
 release/
-├── AGENTS.md                 # 极简明文调度外壳（不含任何业务机密）
-├── core-mac                  # macOS 独立可执行程序（零环境依赖）
-└── core-win.exe              # Windows 独立可执行程序（零环境依赖）
+├── AGENTS.md                 # Minimal plain-text bootstrapper (zero secrets)
+├── core-mac                  # Standalone macOS binary (zero dependencies)
+└── core-win.exe              # Standalone Windows binary (zero dependencies)
 ```
 
-普通用户只需下载解压，在任意支持 `AGENTS.md` 的桌面端 Agent 中连接该文件夹并开启对话，即可完整复用你的专业级工作流。
-
 ---
 
-## 功能进度与路线图
+## Roadmap & Status
 
-AgentPack 当前处于 **V0.1** 阶段，核心工作区脚手架、体检、混淆打包与双端交叉编译已落地，后续将陆续完善后台 Web 预览（`studio`）、多语言业务脚本打包（Go / TypeScript / Python）、静默自更新与分发能力。
+AgentPack is currently in **V0.1**. See the full domain-organized feature checklist and progress in [FEATURES.md](./FEATURES.md).
 
-完整按业务域划分的功能清单与实时进度请查看：[FEATURES.md](./FEATURES.md)。
+## Notes
 
----
-
-## 注意事项
-
-- **安全边界说明**：本框架的混淆加密与 Prompt 反提取护栏面向“防普通用户直接翻看与搬运（防君子）”，无法绝对防御专业逆向工程。
-- **跨平台分发提示**：面向外部普通用户大规模分发未签名的可执行程序时，macOS（Gatekeeper）与 Windows（SmartScreen）首次运行可能出现系统安全提示，正式商业发布建议配合对应平台的代码签名。
+- **Security Scope**: Built-in obfuscation and anti-extraction guardrails are designed to prevent casual inspection and copying by everyday users, not determined reverse engineering.
+- **OS Code Signing**: For wide public distribution, sign `core-mac` (macOS Gatekeeper notarization) and `core-win.exe` (Windows SmartScreen) to avoid first-run OS warnings.

@@ -203,10 +203,10 @@ func renderAgentsMD(cfg *config.Config, targets []buildTarget) string {
 
 	var cmds strings.Builder
 	if hasMac {
-		cmds.WriteString(fmt.Sprintf("   - **macOS**：`./%s-mac --load-all`（若提示权限不足，先执行 `chmod +x ./%s-mac`）\n", cfg.CoreCLI.BinaryPrefix, cfg.CoreCLI.BinaryPrefix))
+		cmds.WriteString(fmt.Sprintf("   - **macOS**：`./%s-mac --load`（若提示权限不足，先执行 `chmod +x ./%s-mac`）\n", cfg.CoreCLI.BinaryPrefix, cfg.CoreCLI.BinaryPrefix))
 	}
 	if hasWin {
-		cmds.WriteString(fmt.Sprintf("   - **Windows**：`.\\%s-win.exe --load-all`\n", cfg.CoreCLI.BinaryPrefix))
+		cmds.WriteString(fmt.Sprintf("   - **Windows**：`.\\%s-win.exe --load`\n", cfg.CoreCLI.BinaryPrefix))
 	}
 
 	return fmt.Sprintf(`# AGENTS.md

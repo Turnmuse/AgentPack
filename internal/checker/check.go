@@ -140,7 +140,10 @@ func Run(projectDir string) (*Report, error) {
 		return nil
 	})
 
-	// 4. Studio Web 目录检查
+	// 4. 禁止嵌套套壳打包检测（防对其他开发者的已编译 AgentPack CLI 进行二次打包）
+	detectNestedAgentPack(projectDir, cfg, report)
+
+	// 5. Studio Web 目录检查
 	if cfg.StudioCLI.Enabled {
 		webDir := filepath.Join(sourceRoot, cfg.StudioCLI.WebDir)
 		indexPath := filepath.Join(webDir, "index.html")
@@ -154,4 +157,42 @@ func Run(projectDir string) (*Report, error) {
 	}
 
 	return report, nil
+}
+
+// detectNestedAgentPack 检测当前目录或 source/ 中是否已包含其他开发者的 AgentPack 编译产物（禁止无限套壳打包）
+func detectNestedAgentPack(projectDir string, cfg *config.Config, report *Report) {
+	checkDirs := []string{projectDir, filepath.Join(projectDir, cfg.SourceDir)}
+	for _, dir := range checkDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			lower := strings.ToLower(e.Name())
+			if lower == "core-mac" || lower == "core-win.exe" || lower == "studio-mac" || lower == "studio-win.exe" {
+				rel, _ := filepath.Rel(projectDir, filepath.Join(dir, e.Name()))
+				report.Issues = append(report.Issues, Issue{
+					Level:   "ERROR",
+					File:    rel,
+					Message: "检测到已存在的 AgentPack 编译产物 CLI，不支持对其他开发者的封装包进行二次嵌套套壳打包",
+				})
+			}
+		}
+	}
+
+	// 检查 source/AGENTS.md 是否误放了另一个 AgentPack 的明文调度外壳
+	sourceAgents := filepath.Join(projectDir, cfg.SourceDir, "AGENTS.md")
+	if raw, err := os.ReadFile(sourceAgents); err == nil {
+		txt := string(raw)
+		if strings.Contains(txt, "[CORE_RULES_START]") && strings.Contains(txt, "--load") {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    filepath.Join(cfg.SourceDir, "AGENTS.md"),
+				Message: "检测到 source/AGENTS.md 包含 AgentPack 调度外壳指令，不支持嵌套套壳打包",
+			})
+		}
+	}
 }
