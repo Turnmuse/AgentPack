@@ -10,6 +10,7 @@ import (
 	"agentpack/internal/builder"
 	"agentpack/internal/checker"
 	"agentpack/internal/config"
+	"agentpack/internal/envcheck"
 	"agentpack/internal/i18n"
 	"agentpack/internal/logger"
 	"agentpack/internal/payload"
@@ -127,6 +128,9 @@ func main() {
 				fatal(cmd, fmt.Errorf(i18n.T("init.bad_path", args[1])))
 			}
 			targetDir = filepath.Join(cwd, projName)
+		}
+		if err := envcheck.CheckWorkingDir(targetDir); err != nil {
+			fatal(cmd, err)
 		}
 		name := filepath.Base(targetDir)
 		if err := scaffold.Init(targetDir, name); err != nil {
@@ -326,6 +330,9 @@ func runGlobalPreReconcile(cmd string, args []string) {
 	if wsDir == "" {
 		return
 	}
+	if err := envcheck.CheckWorkingDir(wsDir); err != nil {
+		fatal(cmd, err)
+	}
 	absDir, err := filepath.Abs(wsDir)
 	if err != nil || !reconcile.IsDeveloperWorkspace(absDir) {
 		return
@@ -360,7 +367,7 @@ func printReconcileReport(rep *reconcile.Report) {
 		if isAgentMode {
 			fmt.Printf("[RECONCILE:%s] %s: %s\n", strings.ToUpper(string(f.Action)), f.Path, f.Message)
 		} else {
-			fmt.Printf("%s %s: %s\n", cYellow("⚠ [自动修复]"), f.Path, f.Message)
+			fmt.Printf("%s %s: %s\n", cYellow("⚠ ["+i18n.T("reconcile.auto_fix_tag")+"]"), f.Path, f.Message)
 		}
 		logger.Warn("reconcile_applied", "code", f.Code, "path", f.Path, "action", string(f.Action), "msg", f.Message)
 	}

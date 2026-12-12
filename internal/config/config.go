@@ -22,6 +22,7 @@ type Config struct {
 	Author      string          `json:"author,omitempty"`
 	SourceDir   string          `json:"sourceDir"`
 	ReleaseDir  string          `json:"releaseDir"`
+	Loading     LoadingConfig   `json:"loading"` // source/ 下的默认目录分层配置（always / onDemand）
 	CoreCLI     CoreCLIConfig   `json:"coreCli"`
 	StudioCLI   StudioCLIConfig `json:"studioCli"`
 	Targets     []string        `json:"targets"`
@@ -29,6 +30,12 @@ type Config struct {
 	Actions     []ActionConfig  `json:"actions,omitempty"`
 	Registry    RegistryConfig  `json:"registry,omitempty"`
 	Telemetry   TelemetryConfig `json:"telemetry,omitempty"`
+}
+
+// LoadingConfig 定义 source/ 下的默认目录分层规则（文档 frontmatter 中的显式 load: 始终优先于此处配置）
+type LoadingConfig struct {
+	Always   []string `json:"always"`   // 默认首轮常驻加载的目录或文件路径（相对 sourceDir）
+	OnDemand []string `json:"onDemand"` // 默认按需拉取的目录或文件路径（相对 sourceDir）
 }
 
 type CoreCLIConfig struct {
@@ -81,6 +88,10 @@ func Default(projectName string) *Config {
 		Locale:      "auto",
 		SourceDir:   "source",
 		ReleaseDir:  "release",
+		Loading: LoadingConfig{
+			Always:   []string{"rules"},
+			OnDemand: []string{"templates", "references"},
+		},
 		CoreCLI: CoreCLIConfig{
 			BinaryPrefix: "core",
 			MaxChars:     DefaultMaxChars,

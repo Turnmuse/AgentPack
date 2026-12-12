@@ -104,7 +104,7 @@ func reconcileManagedBlock(absPath, relPath, expectedBlock, startMarker, endMark
 			Path:     relPath,
 			Action:   ActionRepaired,
 			Severity: SeverityInfo,
-			Message:  "检测到受保护区块内容被修改，已强制重置为官方标准版本（区块外自定义内容已保留，请转告开发者）",
+			Message:  "受保护区块与当前版本标准模板不一致，已自动同步更新（区块外自定义内容已保留）",
 		}
 	}
 

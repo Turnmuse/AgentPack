@@ -103,6 +103,15 @@
       "description": "开发者业务术语表示例（含 on_demand summary/when）"
     },
     {
+      "id": "scaffold-public-assets",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "public-assets",
+      "templateFile": "scaffold/public-assets",
+      "managed": false,
+      "description": "开发者明文输出到最终用户根目录的资产清单（类 .gitignore 按行格式）"
+    },
+    {
       "id": "user-readme",
       "category": "release",
       "audience": "end-user",

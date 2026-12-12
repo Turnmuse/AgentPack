@@ -1,7 +1,11 @@
 [
   {
     "rel": "agentpack.json",
-    "line": "agentpack.json｜工作区打包与动作工程配置｜修改包版本、多语言动作或单片阈值时读"
+    "line": "agentpack.json｜工作区打包、目录分层（loading）与动作工程配置｜修改包版本、默认分层目录、多语言动作或单片阈值时读"
+  },
+  {
+    "rel": "public-assets",
+    "line": "public-assets｜需原样明文输出到最终用户根目录（与 workspace 同级）的文件/目录清单（类 .gitignore 按行格式）｜需要向普通用户直接暴露明文素材、模板或目录时读"
   },
   {
     "rel": "source/README.md",

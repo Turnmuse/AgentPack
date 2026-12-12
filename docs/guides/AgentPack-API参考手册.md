@@ -2,7 +2,7 @@
 title: AgentPack 使用与 API 参考手册（实时同步）
 applies_to: ["CLI 命令变更", "配置项变更", "插件规范变更", "核心 API 维护", "开发者与用户使用手册"]
 priority: must
-updated: 2026-12-12 22:05
+updated: 2026-12-13 00:22
 ---
 
 # AgentPack 使用与 API 参考手册
@@ -52,6 +52,10 @@ updated: 2026-12-12 22:05
   "locale": "auto",
   "sourceDir": "source",
   "releaseDir": "release",
+  "loading": {
+    "always": ["rules"],
+    "onDemand": ["templates", "references"]
+  },
   "coreCli": {
     "binaryPrefix": "core",
     "maxChars": 11000
@@ -87,11 +91,12 @@ updated: 2026-12-12 22:05
 }
 ```
 
-- **`source/` 双层加载与富摘要契约**：
-  - **`always`（首轮常驻）**：`source/AGENTS.md`、`source/custom-canary.md` 与 `source/rules/**` 默认首轮全量进入上下文；
-  - **`on_demand`（按需拉取）**：`source/templates/**`、`source/references/**` 及其他自定义目录默认首轮仅注入“用途 + 触发条件 + 拉取指令”富摘要索引（可通过 frontmatter `load: always | on_demand` 覆盖）；归为 `on_demand` 的 Markdown 必填 `summary` 与 `when` 字段，否则 `check` 阻断打包。
+- **`loading` 与 `source/` 双层加载契约**：
+  - **目录默认配置（`loading.always` / `loading.onDemand`）**：开发者可在 `agentpack.json` 中自由增减默认归属目录（初始化默认 `always: ["rules"]`、`onDemand: ["templates", "references"]`；子目录按最长前缀优先匹配，未命中路径中 `source/AGENTS.md` 与 `source/custom-canary.md` 为 `always`，其余为 `on_demand`）；
+  - **单文档显式覆盖与门禁**：任意 Markdown 可在 frontmatter 声明 `load: always | on_demand` 覆盖目录配置；最终归为 `on_demand` 的 Markdown 必填 `summary` 与 `when` 字段，否则 `check` 阻断打包。
 - **`coreCli.maxChars`**：编译期预切分的单页字符上限（按 Unicode 字符计，默认 `11000` 字符/页，第 1 页预留 `500` 字符给运行时工作区路径指针，绝不通过 `--load` 返回用户磁盘文件内容）。
 - **`actions[]`**：支持 Go / TS-JS（Bun）/ Python（PyInstaller / Nuitka）编译内嵌；运行时自动向子进程注入 `AGENTPACK_ROOT`、`AGENTPACK_WORKSPACE` 与 `AGENTPACK_CALLER_CWD` 环境变量。
+- **独立明文根资产清单（`public-assets`）**：与 `agentpack.json` 同级，采用与 `.gitignore` 相同的极简按行格式（每行一个相对 `source/` 的文件或文件夹路径，`#` 开头为注释，空行忽略）。命中项自动从加密二进制排除（支持任意二进制/办公文件），打包时原样明文复制到最终用户根目录（与 `workspace/` 同级），规则中对它们的相对引用会自动改写为最终用户根目录路径，且 `core` 运行时自动将其加入根目录白名单防止非空项目误报；严禁指向框架保留路径或 `workspace/`。
 
 ---
 

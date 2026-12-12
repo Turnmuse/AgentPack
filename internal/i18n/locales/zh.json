@@ -38,6 +38,7 @@
   "build.payload_size": "  - 常驻分片 (always):          %d 份文档 -> 预切分 %d 页（%d 字符）｜按需 (on_demand): %d 份（%d 字符）\n",
   "build.payload_tokens": "  - 首轮常驻预计上下文占用:      %s\n",
 
+  "reconcile.auto_fix_tag": "自动修复",
   "reconcile.next_step": "  -> 建议动作: %s\n",
   "reconcile.fatal_fix": "  -> 处理方式: %s\n",
   "reconcile.fatal_abort": "工作区状态调和发现 %d 项严重阻断错误，已中止执行",
@@ -65,6 +66,7 @@
   "logs.recent": "--- 最近日志 ---",
 
   "cmd.unknown": "未知命令: %s\n\n",
+  "env.in_trash": "检测到当前终端位于系统废纸篓/回收站目录（%s），可能因原文件夹被删除后终端仍滞留旧目录；请关闭旧终端并切换到真实项目目录后重试",
   "err.prefix": "错误: %v\n",
   "err.log_hint": "排查日志: %s（也可运行 `agentpack logs` 查看）\n"
 }

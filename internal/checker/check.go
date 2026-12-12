@@ -60,6 +60,17 @@ func Run(projectDir string) (*Report, error) {
 		return nil, err
 	}
 
+	publicAssets, pubErr := config.LoadPublicAssets(projectDir)
+	if pubErr != nil {
+		return &Report{
+			Issues: []Issue{{
+				Level:   "ERROR",
+				File:    config.DefaultPublicAssetsFile,
+				Message: pubErr.Error(),
+			}},
+		}, nil
+	}
+
 	bundle, err := payload.Compile(projectDir, cfg, payload.PlaceholderKey)
 	if err != nil {
 		return nil, err
@@ -68,6 +79,7 @@ func Run(projectDir string) (*Report, error) {
 	report := &Report{
 		Stats: bundle.Stats,
 	}
+	checkPublicAssets(projectDir, cfg, publicAssets, report)
 
 	// 1. 编译期确定性分片健康度检查（行业常态 1 页，复杂包 2~3 页，超过 5 页提醒将参考资料拆为 on_demand）
 	if bundle.Stats.ChunkCount > 5 {
@@ -171,7 +183,9 @@ func Run(projectDir string) (*Report, error) {
 					continue
 				}
 				seen[target] = true
-				if _, ok := payload.ResolveSourceRef(target, relSlash, docSet); !ok {
+				_, okDoc := payload.ResolveSourceRef(target, relSlash, docSet)
+				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, sourceRoot, publicAssets)
+				if !okDoc && !okPub {
 					report.Issues = append(report.Issues, Issue{
 						Level:   "ERROR",
 						File:    filepath.Join(cfg.SourceDir, rel),
@@ -187,6 +201,11 @@ func Run(projectDir string) (*Report, error) {
 				}
 				cleanT := strings.TrimPrefix(target, "./")
 				firstSeg := strings.SplitN(cleanT, "/", 2)[0]
+				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, sourceRoot, publicAssets)
+				if okPub {
+					seen[target] = true
+					continue
+				}
 				if !topDirs[firstSeg] {
 					continue
 				}
@@ -377,6 +396,55 @@ func hasExecutable(name string, fallbacks ...string) bool {
 		}
 	}
 	return false
+}
+
+func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.PublicAssetEntry, report *Report) {
+	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
+	seenTo := map[string]bool{}
+	for idx, e := range entries {
+		loc := fmt.Sprintf("%s#%d", config.DefaultPublicAssetsFile, idx+1)
+		if e.From == "" {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: "明文资产条目为空",
+			})
+			continue
+		}
+		if strings.HasPrefix(e.From, "..") || strings.Contains(e.From, "/../") || strings.HasPrefix(e.To, "..") || strings.Contains(e.To, "/../") {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("明文资产路径非法（禁止跨目录遍历）: %q", e.From),
+			})
+			continue
+		}
+		if config.IsReservedPublicTarget(e.To) {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("明文资产目标路径 %q 触碰框架保留路径或 workspace/，严禁覆盖", e.To),
+			})
+		}
+		toKey := strings.ToLower(e.To)
+		if seenTo[toKey] {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("明文资产路径 %q 重复配置", e.To),
+			})
+		}
+		seenTo[toKey] = true
+
+		srcPath := filepath.Join(sourceRoot, filepath.FromSlash(e.From))
+		if _, err := os.Stat(srcPath); err != nil {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    filepath.Join(cfg.SourceDir, filepath.FromSlash(e.From)),
+				Message: fmt.Sprintf("%s 指定的明文源文件/目录不存在: %s", config.DefaultPublicAssetsFile, e.From),
+			})
+		}
+	}
 }
 
 func detectNestedAgentPack(projectDir string, cfg *config.Config, report *Report) {

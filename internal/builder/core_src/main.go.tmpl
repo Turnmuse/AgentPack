@@ -380,6 +380,11 @@ func isPackagedRootEntry(name string, configuredWsDir string) bool {
 	if strings.EqualFold(name, "workspace") {
 		return true
 	}
+	for _, pub := range packagedPublicRoots {
+		if strings.EqualFold(name, pub) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -708,7 +713,7 @@ func runApInit() int {
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			appendLog("ERROR", fmt.Sprintf("ap-init mkdir %s failed: %v", dest, err))
-			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 创建目录 %s 失败: %v", filepath.Dir(dest), err)))
+			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf(msg("✖ 创建目录 %s 失败: %v", "✖ Failed to create directory %s: %v"), filepath.Dir(dest), err)))
 			return 1
 		}
 		raw := decodeBytes(f.Key, f.Data)
@@ -718,7 +723,7 @@ func runApInit() int {
 		}
 		if err != nil {
 			appendLog("ERROR", fmt.Sprintf("ap-init write %s failed: %v", dest, err))
-			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 写入文件 %s 失败: %v", dest, err)))
+			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf(msg("✖ 写入文件 %s 失败: %v", "✖ Failed to write file %s: %v"), dest, err)))
 			return 1
 		}
 		created = append(created, targetRel)
@@ -959,7 +964,7 @@ func runAction(name string, args []string) int {
 
 	if err := os.MkdirAll(cacheRelDir, 0755); err != nil {
 		appendLog("ERROR", fmt.Sprintf("create cache dir failed: %v", err))
-		fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 创建动作缓存目录失败: %v", err)))
+		fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf(msg("✖ 创建动作缓存目录失败: %v", "✖ Failed to create action cache dir: %v"), err)))
 		return 1
 	}
 

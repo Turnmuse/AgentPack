@@ -37,9 +37,33 @@
 | 产生真实踩坑、新约定或**废弃旧规则** | `.agents/memory.md` | 仅记录高价值长期记忆（禁写日常流水账），`updated` 精确到 `YYYY-MM-DD HH:MM` |
 | `.agents/docs/` 下新增工程或参考文档 | `.agents/docs/INDEX.md` | 同步登记相对链接，文档含完整 YAML frontmatter（`updated` 精确到分钟） |
 
-## 3. `source/` 自由组织约定与开发命令
+## 3. `source/` 组织约定、YAML Frontmatter、`agentpack.json` 与 `public-assets` 速查
 
-- **`source/` 自由组织与打包约定**：
-  - `source/AGENTS.md` 为推荐核心业务总纲（打包后置顶注入最终用户 AI 上下文）；`source/README.md` 仅供开发者本人阅读（不打包）。
-  - 其余业务规范、提示词、模板与参考资料可在 `source/` 下**按任意子目录层级自由组织**（支持 `.md` / `.txt` / `.json` / `.yaml` / `.yml` / `.csv` / `.xml`），内部互相引用的相对路径会在打包时自动内联重写并做断链检查；构建后的包会自动关联最终用户的自由工作区（默认 `workspace/`）。
-- **核心开发命令（AI 执行时统一附加 `--agent`）**：`agentpack --agent check`（全量体检）｜`agentpack --agent build --target all`（双端打包）｜`agentpack --agent plugin list / check`｜`agentpack --agent logs`。完整配置 Schema 查阅 `.agents/docs/agentpack-manual.md`。
+- **`source/` 分层加载**：`source/AGENTS.md` 为核心业务总纲（默认首轮 `always`）；`source/README.md` 仅供开发者阅读（不打包）。其余文档按 `agentpack.json` 的 `loading.always`（默认 `["rules"]`）与 `loading.onDemand`（默认 `["templates", "references"]`）自动归类（最长前缀优先），单文档 frontmatter 的 `load:` 优先级最高。
+- **YAML Frontmatter 字段速查（新建或修改 `source/` Markdown 文档必看）**：
+
+| 字段 | 是否打包器解析 | 说明与必填条件 |
+| :--- | :---: | :--- |
+| `load` | **是** | 可选；值 `always`（首轮常驻）或 `on_demand`（按需拉取），优先级高于 `agentpack.json` 目录默认 |
+| `summary`（别名 `description`） | **是** | **`on_demand` Markdown 必填**；一句话说明文档用途，写入首轮按需决策索引 |
+| `when`（别名 `trigger`） | **是** | **`on_demand` Markdown 必填**；明确什么场景下 AI 必须通过 `--ap-doc` 拉取，缺省会阻断打包 |
+| `title` | **是** | 可选；文档标题（缺 `summary` 时作兜底展示） |
+| `applies_to` / `priority` / `updated` | 否（协作元信息） | 选填；辅助审阅适用范围、优先级与分钟级更新时间（`YYYY-MM-DD HH:MM`） |
+
+- **`agentpack.json` 核心字段速查（需要调整工程配置时直接按此修改）**：
+
+| 字段路径 | 类型与默认值 | 作用与修改场景 |
+| :--- | :--- | :--- |
+| `name` / `version` / `description` | string | 工作区包名、版本号（影响成品 `.zip` 文件名）与简介 |
+| `locale` | `"auto"` | CLI 与用户 `README.md` 语言：`zh` \| `en` \| `auto` |
+| `sourceDir` / `releaseDir` | `"source"` / `"release"` | 业务源目录与打包发布输出目录 |
+| `loading.always` / `loading.onDemand` | `["rules"]` / `["templates","references"]` | 控制 `source/` 下各目录的默认加载层级（相对 `sourceDir`，最长前缀优先） |
+| `coreCli.binaryPrefix` / `coreCli.maxChars` | `"core"` / `11000` | 核心二进制前缀与单页安全字符上限（Unicode 字符计） |
+| `security.injectAntiExtract` / `rewriteLocalLinks` / `scanSecrets` | `true` | 防提取护栏注入、相对路径自动改写、密钥与本机绝对路径体检开关 |
+| `actions[]` | `[]` | 多语言内嵌业务动作列表，每项含 `name`、`description`、`runtime`（`go`/`ts`/`js`/`python`）、`entry`、`args` |
+| `studioCli.enabled` / `webDir` | `false` / `"web"` | 可选：本地静态 Web 预览开关与相对 `sourceDir` 的网页目录 |
+
+- **明文输出到最终用户根目录（`public-assets`）**：
+  - 写法与 `.gitignore` 完全相同：每行写一个相对 `source/` 的文件或文件夹路径（如 `samples`、`assets/brand-guide.pdf`），`#` 开头为注释，空行忽略。
+  - 命中项**不加密打入核心二进制**，打包时原样明文复制到最终用户根目录（与 `workspace/` 同级，支持图片/PDF/Excel 等任意文件），规则中对它们的相对引用会自动改写为最终用户根目录路径；严禁指向框架保留路径或 `workspace/`。
+- **核心开发命令（AI 执行时统一附加 `--agent`）**：`agentpack --agent check`（全量体检）｜`agentpack --agent build --target all`（双端打包）｜`agentpack --agent plugin list / check`｜`agentpack --agent logs`。完整说明见 `.agents/docs/agentpack-manual.md`。

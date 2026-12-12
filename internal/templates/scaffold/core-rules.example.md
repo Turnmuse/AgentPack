@@ -1,5 +1,6 @@
 ---
 title: 核心业务规范（示例）
+load: always
 applies_to: ["**/*"]
 priority: must
 updated: {{DATETIME}}

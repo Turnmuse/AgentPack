@@ -46,6 +46,10 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	publicAssets, err := config.LoadPublicAssets(projectDir)
+	if err != nil {
+		return nil, err
+	}
 
 	buildKey, err := security.GenerateBuildKey()
 	if err != nil {
@@ -107,6 +111,7 @@ func Build(projectDir string, opts Options) (*Result, error) {
 		reg.ManagedStartMarker,
 		reg.ManagedEndMarker,
 		cfg.CoreCLI.BinaryPrefix,
+		config.PublicAssetTopRoots(publicAssets),
 	)
 	if err := os.WriteFile(filepath.Join(coreSrcDir, "config_gen.go"), []byte(configGenCode), 0644); err != nil {
 		return nil, err
@@ -235,6 +240,13 @@ func Build(projectDir string, opts Options) (*Result, error) {
 			return nil, err
 		}
 		builtFiles = append(builtFiles, rel)
+	}
+
+	// 3b2. 复制 public-assets.json 中声明的明文资产到最终用户根目录（与 workspace/ 同级）
+	if copiedPub, err := copyPublicAssets(projectDir, cfg, publicAssets, releaseDir); err != nil {
+		return nil, err
+	} else {
+		builtFiles = append(builtFiles, copiedPub...)
 	}
 
 	// 3c. 生成面向普通用户的根目录使用说明 README.md（按项目/系统语言从 templates 索引渲染）
@@ -483,4 +495,78 @@ func createReleaseZip(releaseDir, zipPath string) error {
 		_, err = w.Write(raw)
 		return err
 	})
+}
+
+func copyPublicAssets(projectDir string, cfg *config.Config, entries []config.PublicAssetEntry, releaseDir string) ([]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
+	var copied []string
+	for _, e := range entries {
+		if e.From == "" || e.To == "" || config.IsReservedPublicTarget(e.To) {
+			continue
+		}
+		srcPath := filepath.Join(sourceRoot, filepath.FromSlash(e.From))
+		dstPath := filepath.Join(releaseDir, filepath.FromSlash(e.To))
+		info, err := os.Stat(srcPath)
+		if err != nil {
+			return nil, fmt.Errorf("明文资产源文件/目录不存在 (%s): %w", e.From, err)
+		}
+		if !info.IsDir() {
+			if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+				return nil, err
+			}
+			raw, err := os.ReadFile(srcPath)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(dstPath, raw, info.Mode().Perm()); err != nil {
+				return nil, err
+			}
+			copied = append(copied, filepath.ToSlash(e.To))
+			continue
+		}
+		err = filepath.WalkDir(srcPath, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.Name() == ".DS_Store" || d.Name() == "Thumbs.db" {
+				return nil
+			}
+			rel, err := filepath.Rel(srcPath, p)
+			if err != nil {
+				return err
+			}
+			target := dstPath
+			if rel != "." {
+				target = filepath.Join(dstPath, rel)
+			}
+			if d.IsDir() {
+				return os.MkdirAll(target, 0755)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			fInfo, err := d.Info()
+			perm := os.FileMode(0644)
+			if err == nil {
+				perm = fInfo.Mode().Perm()
+			}
+			if err := os.WriteFile(target, raw, perm); err != nil {
+				return err
+			}
+			relOut, _ := filepath.Rel(releaseDir, target)
+			copied = append(copied, filepath.ToSlash(relOut))
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return copied, nil
 }

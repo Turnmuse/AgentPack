@@ -62,3 +62,39 @@ func TestOnDemandFrontmatterGateAndOrphanDataWarn(t *testing.T) {
 		t.Errorf("expected zero errors after adding summary & when, got: %+v", rep2.Issues)
 	}
 }
+
+func TestPublicAssetsValidationAndLinkPass(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("pub-chk-pkg")
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	write := func(rel, content string) {
+		p := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte(content), 0644)
+	}
+
+	write("source/AGENTS.md", "# 总纲\n1. 查看 [样本](samples/demo.xlsx) 与 `samples/note.txt`。")
+	write("source/samples/demo.xlsx", "fake-xlsx")
+	write("source/samples/note.txt", "hello")
+	write("public-assets", "# 示例明文目录\nsamples\n")
+
+	rep1, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run valid public-assets failed: %v", err)
+	}
+	if rep1.HasErrors() {
+		t.Errorf("expected zero errors when linking valid public assets, got: %+v", rep1.Issues)
+	}
+
+	// 触碰保留路径 workspace/ 应阻断
+	write("public-assets", "workspace/samples\n")
+	rep2, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run reserved public-assets failed: %v", err)
+	}
+	if !rep2.HasErrors() {
+		t.Fatalf("expected ERROR when public-assets targets reserved path workspace/samples")
+	}
+}

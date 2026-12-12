@@ -38,6 +38,7 @@
   "build.payload_size": "  - Always chunks:               %d docs -> %d pre-split page(s) (%d chars) | On-demand: %d docs (%d chars)\n",
   "build.payload_tokens": "  - Turn-1 estimated context:    %s\n",
 
+  "reconcile.auto_fix_tag": "Auto-Repaired",
   "reconcile.next_step": "  -> Action: %s\n",
   "reconcile.fatal_fix": "  -> Resolution: %s\n",
   "reconcile.fatal_abort": "workspace reconciliation found %d fatal error(s); execution aborted",
@@ -65,6 +66,7 @@
   "logs.recent": "--- Recent logs ---",
 
   "cmd.unknown": "Unknown command: %s\n\n",
+  "env.in_trash": "current terminal is inside the OS Trash/Recycle Bin (%s), likely because the folder was deleted while this shell stayed open; close this terminal and switch to the real project directory",
   "err.prefix": "Error: %v\n",
   "err.log_hint": "Diagnostic log: %s (or run `agentpack logs`)\n"
 }

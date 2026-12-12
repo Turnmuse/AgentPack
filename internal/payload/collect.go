@@ -152,13 +152,127 @@ func ParseFrontmatter(content string) (fields map[string]string, hasFM bool) {
 	return fields, true
 }
 
-func DefaultLoadModeForPath(relSlash string) string {
-	switch {
-	case relSlash == "AGENTS.md" || relSlash == "custom-canary.md" || strings.HasPrefix(relSlash, "rules/"):
-		return LoadAlways
-	default:
-		return LoadOnDemand
+func normalizeLoadingPrefix(p string) string {
+	s := strings.TrimSpace(filepath.ToSlash(p))
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimPrefix(s, "/")
+	s = strings.TrimSuffix(s, "/")
+	if s == "." {
+		return ""
 	}
+	return s
+}
+
+func matchesLoadingPrefix(relSlash, prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	return relSlash == prefix || strings.HasPrefix(relSlash, prefix+"/")
+}
+
+// DefaultLoadModeForPath 按 agentpack.json 的 loading 配置判定文档默认加载层级（最长前缀优先，同长时 always 优先；未命中时 AGENTS.md / custom-canary.md 为 always，其余为 on_demand）
+func DefaultLoadModeForPath(relSlash string, cfg *config.Config) string {
+	norm := normalizeLoadingPrefix(relSlash)
+	alwaysPrefixes := []string{"rules"}
+	onDemandPrefixes := []string{"templates", "references"}
+	if cfg != nil {
+		if cfg.Loading.Always != nil {
+			alwaysPrefixes = cfg.Loading.Always
+		}
+		if cfg.Loading.OnDemand != nil {
+			onDemandPrefixes = cfg.Loading.OnDemand
+		}
+	}
+
+	bestMode := ""
+	bestLen := -1
+	for _, raw := range alwaysPrefixes {
+		p := normalizeLoadingPrefix(raw)
+		if matchesLoadingPrefix(norm, p) && len(p) >= bestLen {
+			bestLen = len(p)
+			bestMode = LoadAlways
+		}
+	}
+	for _, raw := range onDemandPrefixes {
+		p := normalizeLoadingPrefix(raw)
+		if matchesLoadingPrefix(norm, p) && len(p) > bestLen {
+			bestLen = len(p)
+			bestMode = LoadOnDemand
+		}
+	}
+	if bestMode != "" {
+		return bestMode
+	}
+	if norm == "AGENTS.md" || norm == "custom-canary.md" {
+		return LoadAlways
+	}
+	return LoadOnDemand
+}
+
+// IsPublicAssetSourceRel 判断 source/ 下相对路径是否命中 public-assets.json（命中项将原样明文输出到用户根目录，不加密打入二进制）
+func IsPublicAssetSourceRel(relSlash string, entries []config.PublicAssetEntry) bool {
+	norm := config.NormalizePublicAssetPath(relSlash)
+	if norm == "" {
+		return false
+	}
+	for _, e := range entries {
+		if e.From == "" {
+			continue
+		}
+		if norm == e.From || strings.HasPrefix(norm, e.From+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolvePublicAssetRef 将 source/ 文档中的相对路径或根路径引用解析为最终用户根目录的明文资产路径
+func ResolvePublicAssetRef(target, currentDocRel, sourceRoot string, entries []config.PublicAssetEntry) (mappedRel string, writable bool, ok bool) {
+	if len(entries) == 0 {
+		return "", false, false
+	}
+	cleanTarget := strings.TrimSpace(target)
+	if cleanTarget == "" || strings.HasPrefix(cleanTarget, "http://") || strings.HasPrefix(cleanTarget, "https://") ||
+		strings.HasPrefix(cleanTarget, "mailto:") || strings.HasPrefix(cleanTarget, "#") {
+		return "", false, false
+	}
+	if idx := strings.Index(cleanTarget, "#"); idx >= 0 {
+		cleanTarget = cleanTarget[:idx]
+	}
+	cleanTarget = strings.TrimPrefix(filepath.ToSlash(cleanTarget), "./")
+	cleanTarget = strings.TrimSuffix(cleanTarget, "/")
+	if cleanTarget == "" || cleanTarget == "." {
+		return "", false, false
+	}
+
+	var candidates []string
+	baseDir := path.Dir(currentDocRel)
+	if baseDir != "." && baseDir != "" {
+		candidates = append(candidates, path.Clean(path.Join(baseDir, cleanTarget)))
+	}
+	candidates = append(candidates, path.Clean(cleanTarget))
+
+	for _, cand := range candidates {
+		if strings.HasPrefix(cand, "..") {
+			continue
+		}
+		for _, e := range entries {
+			if e.From == "" {
+				continue
+			}
+			if cand == e.From || strings.HasPrefix(cand, e.From+"/") {
+				if sourceRoot != "" {
+					if _, err := os.Stat(filepath.Join(sourceRoot, filepath.FromSlash(cand))); err != nil {
+						continue
+					}
+				}
+				suffix := strings.TrimPrefix(cand, e.From)
+				mapped := path.Clean(e.To + suffix)
+				return mapped, e.Writable, true
+			}
+		}
+	}
+	return "", false, false
 }
 
 func IsPackableSourceRel(relSlash string, cfg *config.Config, projectDir string) bool {
@@ -182,6 +296,11 @@ func IsPackableSourceRel(relSlash string, cfg *config.Config, projectDir string)
 	}
 	if norm == "actions" || strings.HasPrefix(norm, "actions/") {
 		return false
+	}
+	if projectDir != "" {
+		if pubAssets, err := config.LoadPublicAssets(projectDir); err == nil && IsPublicAssetSourceRel(norm, pubAssets) {
+			return false
+		}
 	}
 	if cfg != nil && projectDir != "" {
 		sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
@@ -285,6 +404,10 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	if err != nil {
 		return nil, err
 	}
+	publicAssets, err := config.LoadPublicAssets(projectDir)
+	if err != nil {
+		return nil, err
+	}
 
 	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
 	docSet := make(map[string]bool, len(allRels))
@@ -300,7 +423,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		isMD := strings.EqualFold(path.Ext(rel), ".md")
 		fm, hasFM := ParseFrontmatter(text)
 
-		mode := DefaultLoadModeForPath(rel)
+		mode := DefaultLoadModeForPath(rel, cfg)
 		explicitLoad := strings.ToLower(strings.TrimSpace(fm["load"]))
 		switch explicitLoad {
 		case LoadAlways, "true", "eager":
@@ -412,7 +535,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		meta := docsMeta[rel]
 		body := meta.RawContent
 		if cfg.Security.RewriteLocalLinks && meta.IsMarkdown {
-			body = RewriteLinksByTier(body, rel, docSet, docsMeta, cfg.CoreCLI.BinaryPrefix, buildKey)
+			body = RewriteLinksByTier(body, rel, sourceRoot, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
 		}
 		summary := meta.Summary
 		if summary == "" {
@@ -483,12 +606,22 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 			header.WriteString(fmt.Sprintf("- `%s` (%s): %s%s\n", act.Name, act.Runtime, desc, argHint))
 		}
 	}
+	if len(publicAssets) > 0 {
+		header.WriteString("\n## Public Plain Assets (Workspace Root — Read Directly From Disk)\n")
+		for _, pa := range publicAssets {
+			perm := "read-only"
+			if pa.Writable {
+				perm = "writable"
+			}
+			header.WriteString(fmt.Sprintf("- `%s` (%s plain asset at workspace root alongside `workspace/`)\n", pa.To, perm))
+		}
+	}
 	sections = append(sections, strings.TrimSpace(header.String()))
 
 	formatAlways := func(rel string) string {
 		text := docsMeta[rel].RawContent
 		if cfg.Security.RewriteLocalLinks && docsMeta[rel].IsMarkdown {
-			text = RewriteLinksByTier(text, rel, docSet, docsMeta, cfg.CoreCLI.BinaryPrefix, buildKey)
+			text = RewriteLinksByTier(text, rel, sourceRoot, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
 		}
 		return fmt.Sprintf("[DOC: %s]\n%s", rel, text)
 	}
@@ -711,7 +844,7 @@ func ResolveSourceRef(target, currentDocRel string, docSet map[string]bool) (str
 	return "", false
 }
 
-func RewriteLinksByTier(text, currentDocRel string, docSet map[string]bool, docsMeta map[string]*DocMeta, binaryPrefix, buildKey string) string {
+func RewriteLinksByTier(text, currentDocRel, sourceRoot string, docSet map[string]bool, docsMeta map[string]*DocMeta, publicAssets []config.PublicAssetEntry, binaryPrefix, buildKey string) string {
 	formatTarget := func(label, resolved string, isInlineCode bool) string {
 		meta := docsMeta[resolved]
 		if meta != nil && meta.LoadMode == LoadOnDemand {
@@ -727,6 +860,17 @@ func RewriteLinksByTier(text, currentDocRel string, docSet map[string]bool, docs
 		return fmt.Sprintf("%s（见已加载上下文 [DOC: %s]）", label, resolved)
 	}
 
+	formatPublic := func(label, mapped string, writable, isInlineCode bool) string {
+		modeHint := "工作区根目录明文只读资产，直接从磁盘读取"
+		if writable {
+			modeHint = "工作区根目录明文可读写资产，直接从磁盘操作"
+		}
+		if isInlineCode {
+			return fmt.Sprintf("`%s`（%s）", mapped, modeHint)
+		}
+		return fmt.Sprintf("%s（见 `%s`，%s）", label, mapped, modeHint)
+	}
+
 	text = mdLinkAnyRe.ReplaceAllStringFunc(text, func(full string) string {
 		m := mdLinkAnyRe.FindStringSubmatch(full)
 		if len(m) < 3 {
@@ -735,6 +879,9 @@ func RewriteLinksByTier(text, currentDocRel string, docSet map[string]bool, docs
 		label, rawTarget := m[1], m[2]
 		if resolved, ok := ResolveSourceRef(rawTarget, currentDocRel, docSet); ok {
 			return formatTarget(label, resolved, false)
+		}
+		if mapped, writable, ok := ResolvePublicAssetRef(rawTarget, currentDocRel, sourceRoot, publicAssets); ok {
+			return formatPublic(label, mapped, writable, false)
 		}
 		return full
 	})
@@ -746,6 +893,9 @@ func RewriteLinksByTier(text, currentDocRel string, docSet map[string]bool, docs
 		}
 		if resolved, ok := ResolveSourceRef(m[1], currentDocRel, docSet); ok {
 			return formatTarget("", resolved, true)
+		}
+		if mapped, writable, ok := ResolvePublicAssetRef(m[1], currentDocRel, sourceRoot, publicAssets); ok {
+			return formatPublic("", mapped, writable, true)
 		}
 		return full
 	})
