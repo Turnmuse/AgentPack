@@ -4,63 +4,37 @@
 
 **Package your AI Agent workflows into zero-setup, protected local workspaces for everyday users.**
 
-AgentPack is an **encapsulated Agent Workspace development framework and build toolchain** built on top of the open `AGENTS.md` standard. Like packaging a desktop app, it lets developers author rules, templates, scripts, and local web UIs in a clean `source/` directory and compile them into a **zero-dependency, tamper-resistant, cross-platform (macOS / Windows)** workspace bundle that non-technical users can unzip and use immediately.
+AgentPack is an **encapsulated Agent Workspace development framework and build toolchain** built on top of open project-rule conventions (`AGENTS.md` / `CLAUDE.md`). Like packaging a desktop app, it lets developers author domain rules, templates, references, and multi-language actions inside a flexible `source/` directory and compile them into a **zero-dependency, tamper-resistant, cross-platform (macOS Universal 2 / Windows / Linux)** workspace bundle that non-technical users can unzip and use right away in any desktop AI tool.
 
 ---
 
 ## Why AgentPack?
 
-Delivering a professional AI workflow (video production, content creation, data analysis, engineering SOPs) to non-technical users hits three walls:
+Delivering a mature AI workflow (content production, document review, data processing, engineering SOPs) to everyday users hits three walls:
 
-1. **Environment friction**: Everyday users cannot set up Python, Node.js, Git, or virtual environments.
-2. **Unreliable rule triggering**: On-demand skills frequently miss critical rules, leading to inconsistent outputs.
-3. **Zero IP protection**: Plain-text `AGENTS.md` folders expose all prompts, domain rules, and component code to trivial copying.
+1. **Environment friction**: Everyday users should never have to install Python, Node.js, Git, or virtual environments.
+2. **Unreliable rule adherence & multi-day amnesia**: Scattered prompt files get missed on turn 1 or forgotten after context compression across multi-day chats.
+3. **Zero IP protection**: Shipping raw Markdown folders exposes all domain rules and prompt architectures to trivial copying or accidental breakage.
 
-**How AgentPack solves it**: It cleanly separates the **authoring workspace** (structured plain-text `source/`) from the **distribution bundle** (a minimal `AGENTS.md` bootstrapper + obfuscated native CLI binaries). End users simply unzip the package and open the folder in Gemini Desktop, Claude Code, Cursor, or Codex.
-
----
-
-## Built-in Best Practices (Powered by Workspace Asset Engineering)
-
-Beyond packaging, AgentPack embeds battle-tested AI workspace engineering practices on **both sides**:
-
-- **For Developers (`agentpack init` & `check`)**: Automatically scaffolds a structured rule/guide/decision hierarchy with YAML `frontmatter` (`title`, `applies_to`, `priority`, `updated`), checks 20KB stdout truncation limits, detects broken internal links, and scans for accidental API keys or local path leaks.
-- **For End Users (Built-in Universal Rules & `--ap-init`)**: Automatically equips every distributed workspace with universal AI safeguards—read-only original inputs (`workspace/inbox/`), isolated outputs (`workspace/output/`), large-file interception, personal long-term memory (`.agents/memory.md`), clear change summaries, and local diagnostic logs (`--ap-logs`).
+**How AgentPack solves it**: It cleanly separates the **developer workspace** (`source/` + `agentpack.json`) from the **end-user bundle** (auto-healing `AGENTS.md` & `CLAUDE.md` entry bridges + obfuscated native binaries in `.agents/bin/` + a 100% free `workspace/` folder for the user). End users simply unzip the bundle and open the folder in any desktop AI tool that supports project rule files.
 
 ---
 
-## Comparison with Existing Standards
+## Key Capabilities
 
-AgentPack builds **on top of `AGENTS.md`** rather than competing with open protocols:
-
-| Dimension | `AGENTS.md` (Entry Protocol) | `Agent Skills` (Skill Protocol) | **AgentPack (Framework & Toolchain)** |
-| :--- | :--- | :--- | :--- |
-| Target Audience | Developers | Developers / Teams | **Non-technical end users (unzip & go)** |
-| Context Loading | Static plain-text read | On-demand progressive disclosure | **First-turn blocking full context injection** |
-| Asset Protection | Plain Markdown | Plain folders & scripts | **Obfuscated native binaries + anti-extract guardrails** |
-| Runtime Dependencies | Host dev environment | Often Python / Node.js | **Single native binary, zero host dependencies** |
-| Built-in Workspace Ops | None | None | **Workspace isolation, user memory, logs & self-update** |
-
----
-
-## Key Features
-
-- **100% Local & Zero Cloud Cost**: Runs entirely on the user's machine and reuses their own desktop Agent's compute.
-- **Dual-CLI Runtime Architecture**:
-  - **Non-blocking Core CLI (`core`)**: Injects full rules on turn 1, executes deterministic actions, ships built-in workspace management (`--ap-init`, `--ap-status`, `--ap-logs`, `--ap-upgrade`), and automatically enforces UTF-8 (`CP 65001`) on Windows consoles.
-  - **Background Service CLI (`studio`, planned)**: Serves embedded local web previews and UI components on an ephemeral port in the background without blocking desktop Agent terminals.
-- **Layered Security & Privacy**:
-  - 32-byte random keystream obfuscation + stripped symbols (`-trimpath -ldflags="-s -w"`);
-  - Automatic prompt-level anti-extraction guardrails injected at build time;
-  - Automatic rewriting of relative doc paths into inline `[DOC: path]` anchors so Agents never fail looking for hidden files on disk;
-  - Pre-build secret & broken-link scanning.
-- **Cross-Platform Packaging**: Cross-compile `core-mac` and `core-win.exe` in a single command, with optional `CLAUDE.md` / `GEMINI.md` compatibility shims.
+- **100% Local & Zero Host Dependencies**: Pure Go standard-library core compiles into standalone native binaries (`core-mac` Universal `arm64+x86_64` and `core-win.exe` with automatic UTF-8 `CP 65001` console output).
+- **Flexible `source/` Authoring for Developers**: Organize rules, templates, and references in arbitrary multi-level subdirectories (`.md`, `.txt`, `.json`, `.yaml`, `.csv`, `.xml`) with automatic relative-link inlining (`[DOC: path]`), broken-link checks, secret scanning, and auto-chunked loading (`--load [part]`).
+- **100% Free User Workspace & Proactive AI Tracking**:
+  - Ships a flat, clutter-free `workspace/` (with an optional `AGENTS.user.md` guide—no rigid multi-level subfolder locks).
+  - Everyday users can freely organize files or even rename `workspace/` directly; the built-in runtime radar (`[WORKSPACE_RUNTIME_STATE]` & `--ap-status`) detects folder renames and newly added user rules across multi-day chats so the AI automatically updates `.agents/workspace.json` and stays in sync.
+  - Clear read/write boundaries: all packaged assets are readable by the AI, while managed blocks (`<!-- AGENTPACK:MANAGED:START/END -->`) and engine files are protected (users/developers can still freely append custom notes outside the managed markers).
+- **Multi-Language Built-in Actions**: Compile Go, TypeScript/JS (Bun), or Python (PyInstaller/Nuitka) scripts into obfuscated embedded actions invoked via `core run <action>`.
 
 ---
 
 ## 3-Step Developer Workflow
 
-### 1. Initialize a Workspace Project
+### 1. Initialize a Developer Workspace
 
 ```bash
 agentpack init my-workflow
@@ -69,14 +43,15 @@ cd my-workflow
 
 ```text
 my-workflow/
-├── agentpack.json            # Project config (name, version, security, targets, dual-CLI)
-└── source/                   # [Authoring only — never shipped as plain text]
-    ├── AGENTS.md             # Your master workflow overview (embedded at top of core CLI)
-    ├── rules/                # Hard domain rules (with YAML frontmatter)
-    ├── templates/            # Reusable output templates
-    ├── references/           # Glossary & domain references
-    ├── custom-canary.md      # Optional verification passcode for blind context testing
-    └── web/                  # Optional local preview static web assets
+├── AGENTS.md & CLAUDE.md     # Managed dev entry bridges (auto-healed)
+├── agentpack.json            # Package metadata, chunk budget & multi-language actions
+├── .agents/                  # AI-maintained project map (llms.txt), memory & manual
+└── source/                   # [Developer authoring area — never shipped as plain text]
+    ├── README.md             # Authoring guide (developer-only, excluded from build)
+    ├── AGENTS.md             # Master workflow overview (injected at top of core --load)
+    ├── rules/                # Domain rules (supports arbitrary subdirectories)
+    ├── templates/            # Reusable deliverable templates
+    └── references/           # Glossaries & reference specs
 ```
 
 ### 2. Run Pre-Build Quality & Security Checks
@@ -85,34 +60,27 @@ my-workflow/
 agentpack check
 ```
 
-Checks the 20KB truncation budget, YAML frontmatter completeness, relative doc links, and potential API key or local path leaks.
+Reconciles managed entry blocks, verifies `.agents/llms.txt` coverage of `source/`, validates `.agents/memory.md` structure, checks multi-level relative links, and scans for accidental API keys or nested binaries.
 
 ### 3. Build Cross-Platform End-User Bundles
 
 ```bash
-# Build for current OS
-agentpack build
-
-# Cross-compile macOS + Windows in one command
 agentpack build --target all
 ```
 
-Generates a clean `release/` folder and a ready-to-share `my-workflow-v0.1.0-release.zip`:
+Generates a clean `release/` directory and `my-workflow-v0.1.0-release.zip`:
 
 ```text
 release/
-├── AGENTS.md                 # Minimal plain-text bootstrapper (zero secrets)
-├── core-mac                  # Standalone macOS binary (zero dependencies)
-└── core-win.exe              # Standalone Windows binary (zero dependencies)
+├── README.md                 # Plain-language user quickstart & first-run OS unblock tips
+├── AGENTS.md & CLAUDE.md     # Auto-healing startup bridges (custom notes allowed outside markers)
+├── workspace/                # 100% free user working folder (flat AGENTS.user.md starter)
+└── .agents/                  # Engine (.agents/bin/core-*), workspace.json & AI memory/indexes
 ```
 
 ---
 
-## Roadmap & Status
-
-AgentPack is currently in **V0.1**. 
-
 ## Notes
 
-- **Security Scope**: Built-in obfuscation and anti-extraction guardrails are designed to prevent casual inspection and copying by everyday users, not determined reverse engineering.
-- **OS Code Signing**: For wide public distribution, sign `core-mac` (macOS Gatekeeper notarization) and `core-win.exe` (Windows SmartScreen) to avoid first-run OS warnings.
+- **Security Scope**: Built-in stream obfuscation, symbol stripping, and anti-extraction guardrails protect against casual inspection and prompt dumping while allowing normal template-based deliverable generation.
+- **OS First-Run Prompts**: Unsigned binaries downloaded from the internet may trigger macOS Gatekeeper or Windows SmartScreen on first launch; the generated user `README.md` includes one-step unblock instructions, and commercial releases can apply platform code signing.

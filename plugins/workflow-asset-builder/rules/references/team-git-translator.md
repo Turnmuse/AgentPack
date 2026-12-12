@@ -7,13 +7,13 @@ updated: 2026-12-10
 
 # Plain-Language Solo Checkpoints, Proactive Git Guard & Team Git Translator
 
-**Golden Rule**: Users should **NEVER** be forced to manually wrestle with low-level Git commands (`git pull`, `rebase`, `stash`, `HEAD`, `checkout`, `restore`) or raw `<<<<<<<` conflict markers unless they choose to. You act as the reliable Git operator underneath and clear status translator on top — and every project built by this Skill embeds these rules directly into `AGENTS.md` + `scripts/git_guard.py` so the workspace gets timely, automatic protection every day.
+**Golden Rule**: Users should **NEVER** be forced to manually wrestle with low-level Git commands (`git pull`, `rebase`, `stash`, `HEAD`, `checkout`, `restore`) or resolve raw `<<<<<<<` conflict markers. You act as the silent Git operator underneath and the plain-language translator on top — and every project built by this Skill embeds these rules directly into `AGENTS.md` + `scripts/git_guard.py` so the user gets timely, automatic protection every day.
 
 ---
 
 ## Tier 0: 智能主动巡检与分时段提醒机制（内置于目标项目 `scripts/git_guard.py`）
 
-Projects created by this Skill include a zero-dependency script `scripts/git_guard.py` (copied from `template-git-guard.py`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成）).
+Projects created by this Skill include a zero-dependency script `scripts/git_guard.py` (copied from `template-git-guard.py`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐）).
 
 1. **Pre-Condition Check (Silent When No Git)**:
    - At the start of a new conversation inside a workflow project, run `python3 scripts/git_guard.py` silently in the background.

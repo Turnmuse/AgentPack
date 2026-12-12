@@ -39,17 +39,17 @@ Wait for user confirmation ("可以，按这个建" or adjustments).
 
 ### Step 4: Scaffold Using `resources/` Templates (Industry-Standard Chinese Layout)
 Load templates from `../resources/` and adapt them cleanly **in Simplified Chinese** to the user's specific workflow (keep `AGENTS.md` ≤ 300 lines and ≤ 20 hard rules; ensure every `docs/**/*.md` has YAML `frontmatter` with `title`, `applies_to`, `priority`, `updated` and clean `##` headings):
-1. `AGENTS.md` ← `template-agents-entry.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(常驻入口：结构地图 + 硬规则 + 必读清单 + 智能 Git 守则)*
-2. `llms.txt` ← `template-llms.txt`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(全局文件索引：`路径｜一句话说明｜何时读`)*
-3. `README.md` ← `template-readme-zh.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(only add `README_EN.md` from `template-readme-en.md` if the user explicitly requested English)*
-4. `docs/INDEX.md` ← `template-docs-index.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成）
-5. `docs/rules/判断策略.md` ← `template-judgment-rules.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(priority: must; authoritative when rules conflict)*
-6. `docs/guides/业务执行手册.md` ← `template-business-spec.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(priority: must)*
+1. `AGENTS.md` ← `template-agents-entry.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(常驻入口：结构地图 + 硬规则 + 必读清单 + 智能 Git 守则)*
+2. `llms.txt` ← `template-llms.txt`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(全局文件索引：`路径｜一句话说明｜何时读`)*
+3. `README.md` ← `template-readme-zh.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(only add `README_EN.md` from `template-readme-en.md` if the user explicitly requested English)*
+4. `docs/INDEX.md` ← `template-docs-index.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐）
+5. `docs/rules/判断策略.md` ← `template-judgment-rules.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(priority: must; authoritative when rules conflict)*
+6. `docs/guides/业务执行手册.md` ← `template-business-spec.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(priority: must)*
 7. `docs/decisions/` *(create folder; add an ADR record whenever a non-obvious design/tool decision is made)*
-8. `.agents/memory.md` ← `template-memory.md`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(长期记忆：用户偏好、历史踩坑、被否决方案与已废弃规则)*
-9. `.gitignore` ← `template-gitignore.txt`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成）
-10. `scripts/git_guard.py` ← `template-git-guard.py`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(zero-dependency proactive Git check helper; stays silent until Git is initialized)*
-11. `scripts/check_project.py` ← `template-check-project.py`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） *(zero-dependency automated rule/index/frontmatter validator so violations fail loudly)*
+8. `.agents/memory.md` ← `template-memory.md`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(长期记忆：用户偏好、历史踩坑、被否决方案与已废弃规则)*
+9. `.gitignore` ← `template-gitignore.txt`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐）
+10. `scripts/git_guard.py` ← `template-git-guard.py`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(zero-dependency proactive Git check helper; stays silent until Git is initialized)*
+11. `scripts/check_project.py` ← `template-check-project.py`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） *(zero-dependency automated rule/index/frontmatter validator so violations fail loudly)*
 12. Create folders: `scripts/`, `样本参考/`, `工作区/待处理/.gitkeep`, `工作区/输出结果/.gitkeep`.
 
 *Path & language hygiene note*: Keep `scripts/` and `.venv/` folder/filenames strictly ASCII (`process_sales.py`) so Python/Windows tooling never fails on non-ASCII paths, while writing all docstrings, comments, progress logs, and documentation inside the project in Simplified Chinese.
@@ -97,6 +97,6 @@ Load templates from `../resources/` and adapt them cleanly **in Simplified Chine
 
 ### Step 3: Refine, Scaffold & Hand Off
 1. Incorporate the user's corrections and missing details.
-2. Scaffold (or safely update) the standard **Chinese** project files from `resources/` (`AGENTS.md`, `llms.txt`, `docs/INDEX.md`, `docs/rules/判断策略.md`, `docs/guides/业务执行手册.md`, `.agents/memory.md`, `README.md`, `.gitignore`, and `scripts/git_guard.py` from `template-git-guard.py`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成）). If capturing into an *already-existing* project with fixed folders, follow the non-destructive rules in [existing-project-audit.md](./existing-project-audit.md).
+2. Scaffold (or safely update) the standard **Chinese** project files from `resources/` (`AGENTS.md`, `llms.txt`, `docs/INDEX.md`, `docs/rules/判断策略.md`, `docs/guides/业务执行手册.md`, `.agents/memory.md`, `README.md`, `.gitignore`, and `scripts/git_guard.py` from `template-git-guard.py`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐）). If capturing into an *already-existing* project with fixed folders, follow the non-destructive rules in [existing-project-audit.md](./existing-project-audit.md).
 3. If repetitive/deterministic steps were identified and user approves, hand off script extraction and `.venv/` setup to [scriptification-and-runtime.md](./scriptification-and-runtime.md).
 4. Run change verification ([inspection-and-maintenance.md](./inspection-and-maintenance.md)) and create the initial local Git checkpoint.

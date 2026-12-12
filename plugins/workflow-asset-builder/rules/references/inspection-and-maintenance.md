@@ -2,7 +2,7 @@
 title: 修改验收、红绿对比引导、索引同步与自动校验协议
 applies_to: ["修改验收", "Diff对比", "样本脱敏", "索引维护", "规则校验脚本"]
 priority: must
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Edit Verification, Visual Diff Guidance & Maintenance Protocol
@@ -24,10 +24,10 @@ After editing any file in the workflow project (especially `业务说明书.md`,
 
 ## 2. Visual "Red-Green Diff" Inspection Guidance
 
-Recommend using a visual workbench (**VS Code**, **Cursor**, or **Trae**) — framed simply as a *"万能文件工作台 + 找茬放大镜"* rather than a programmer tool — and guide the user through checking the diff whenever non-trivial rules or scripts were modified:
+Recommend using a visual editor with built-in source diff view — framed simply as a *"万能文件工作台 + 找茬放大镜"* rather than a programmer tool — and guide the user through checking the diff whenever non-trivial rules or scripts were modified:
 
-> **Plain-language guide to share with the user (VS Code 三块速认)**:
-> 1. Click the **"源代码管理 / Source Control"** icon on the left sidebar of VS Code / Cursor / Trae. You only need to recognize 3 areas:
+> **Plain-language guide to share with the user (三块速认)**:
+> 1. Click the **"源代码管理 / Source Control"** icon on the left sidebar of your editor. You only need to recognize 3 areas:
 >    - **存储库 (Repositories)**: Shows the project & branch; a `*` next to the branch name means there are unsaved changes.
 >    - **更改 (Changes — your daily review desk)**: Lists every file AI touched with a letter badge — **`M` 修改 / `U` 新增 / `D` 删除**. Click any file to view the side-by-side comparison: **红色 (Red)** = removed lines, **绿色 (Green)** = added lines.
 >    - **图表 (Graph)**: Full version history — useful to see who changed a rule or copy a **提交 ID** (e.g. `b92f484`) to ask AI to restore just one single file without touching others.
@@ -58,10 +58,10 @@ Documentation and index rot is the #1 cause of *"AI stops following my rules"*. 
 - A major workflow step, input/output location, or human approval checkpoint changes,
 
 the Agent **MUST** automatically sync all affected control files:
-1. **Frontmatter `updated` date**: Update `updated: YYYY-MM-DD` in every modified `docs/**/*.md` file.
-2. **`llms.txt` & `docs/INDEX.md`**: Add/update/remove entries so no rule file becomes invisible to future Agents.
-3. **`.agents/memory.md`**: Whenever a rule is deprecated or replaced, explicitly log *"what old rule was retired, why, and what replaced it"* so AI never executes stale rules.
-4. **`README.md`** (and **`README_EN.md`** if present) & **`AGENTS.md`**: Keep the directory map, delete-safety table, scripts list, and `AGENTS.md` must-read checklist accurate (and keep `AGENTS.md` ≤ 300 lines).
+1. **Frontmatter `updated` timestamp**: Update `updated` in modified rule/doc files (use `YYYY-MM-DD HH:MM` inside AgentPack workspaces).
+2. **Global & Docs Indexes**: Update `.agents/llms.txt` & `.agents/docs/INDEX.md` inside AgentPack workspaces (or root `llms.txt` & `docs/INDEX.md` in standalone bare projects) so no file becomes invisible.
+3. **`.agents/memory.md`**: Whenever a rule is deprecated or a real pitfall occurs, log it with `YYYY-MM-DD HH:MM` timestamp so AI never executes stale rules.
+4. **`README.md` & Entry Files**: Keep directory explanations accurate; in AgentPack workspaces, NEVER alter `<!-- AGENTPACK:MANAGED:START/END -->` blocks (custom additions go outside the markers or in `<workspaceDir>/AGENTS.user.md`).
 5. **Report the sync** in the same plain-language change summary.
 
 ---

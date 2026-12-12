@@ -7,28 +7,34 @@ import (
 	"path/filepath"
 )
 
-const DefaultConfigFile = "agentpack.json"
+const (
+	DefaultConfigFile  = "agentpack.json"
+	DefaultMaxChars    = 11000 // 单页默认安全字符上限（消除中文 UTF-8 3 字节折损，对齐全球桌面 Agent 截断水位）
+	RuntimeStateBudget = 500   // 第 1 页预留给运行时轻量状态指针（仅路径与状态，不含用户文件内容）的字符预算
+)
 
 // Config 定义 AgentPack 工作区工程配置（agentpack.json）
 type Config struct {
 	Name        string          `json:"name"`
 	Version     string          `json:"version"`
 	Description string          `json:"description"`
+	Locale      string          `json:"locale,omitempty"` // 工作区语言：zh | en | auto（默认 auto，跟随全局/系统语言）
 	Author      string          `json:"author,omitempty"`
 	SourceDir   string          `json:"sourceDir"`
 	ReleaseDir  string          `json:"releaseDir"`
 	CoreCLI     CoreCLIConfig   `json:"coreCli"`
 	StudioCLI   StudioCLIConfig `json:"studioCli"`
-	Targets     []string        `json:"targets"` // 入口文件：统一仅使用 agents（AGENTS.md）
+	Targets     []string        `json:"targets"`
 	Security    SecurityConfig  `json:"security"`
-	Actions     []ActionConfig  `json:"actions,omitempty"`   // V0.2 预留：多语言业务动作（go/ts/python）
-	Registry    RegistryConfig  `json:"registry,omitempty"`  // 未来预留：C 端商城发布与自更新
-	Telemetry   TelemetryConfig `json:"telemetry,omitempty"` // 未来预留：匿名开发者使用统计
+	Actions     []ActionConfig  `json:"actions,omitempty"`
+	Registry    RegistryConfig  `json:"registry,omitempty"`
+	Telemetry   TelemetryConfig `json:"telemetry,omitempty"`
 }
 
 type CoreCLIConfig struct {
-	BinaryPrefix string `json:"binaryPrefix"` // 默认 "core"，产出 core-mac / core-win.exe
-	MaxBytes     int    `json:"maxBytes"`     // 全量注入安全红线，默认 20480 (20KB)
+	BinaryPrefix string `json:"binaryPrefix"`       // 默认 "core"，产出 core-mac / core-win.exe
+	MaxChars     int    `json:"maxChars"`           // 单页字符数上限（按 Unicode 字符计），默认 11000
+	MaxBytes     int    `json:"maxBytes,omitempty"` // 兼容旧版字节配置字段（可选）
 }
 
 type StudioCLIConfig struct {
@@ -72,14 +78,15 @@ func Default(projectName string) *Config {
 		Name:        projectName,
 		Version:     "0.1.0",
 		Description: "AgentPack 封装式项目级规则工作区",
+		Locale:      "auto",
 		SourceDir:   "source",
 		ReleaseDir:  "release",
 		CoreCLI: CoreCLIConfig{
 			BinaryPrefix: "core",
-			MaxBytes:     20 * 1024,
+			MaxChars:     DefaultMaxChars,
 		},
 		StudioCLI: StudioCLIConfig{
-			Enabled:         true,
+			Enabled:         false,
 			BinaryPrefix:    "studio",
 			WebDir:          "web",
 			IdleTimeoutMins: 30,
@@ -103,8 +110,12 @@ func Load(dir string) (*Config, error) {
 		return nil, fmt.Errorf("无法读取配置文件 %s: %w", path, err)
 	}
 	cfg := Default("")
+	cfg.CoreCLI.MaxChars = 0
 	if err := json.Unmarshal(raw, cfg); err != nil {
 		return nil, fmt.Errorf("解析 %s 失败: %w", path, err)
+	}
+	if cfg.Locale == "" {
+		cfg.Locale = "auto"
 	}
 	if cfg.SourceDir == "" {
 		cfg.SourceDir = "source"
@@ -115,8 +126,8 @@ func Load(dir string) (*Config, error) {
 	if cfg.CoreCLI.BinaryPrefix == "" {
 		cfg.CoreCLI.BinaryPrefix = "core"
 	}
-	if cfg.CoreCLI.MaxBytes <= 0 {
-		cfg.CoreCLI.MaxBytes = 20 * 1024
+	if cfg.CoreCLI.MaxChars <= 0 {
+		cfg.CoreCLI.MaxChars = DefaultMaxChars
 	}
 	if cfg.StudioCLI.BinaryPrefix == "" {
 		cfg.StudioCLI.BinaryPrefix = "studio"

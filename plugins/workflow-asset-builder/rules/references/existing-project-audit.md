@@ -2,7 +2,7 @@
 title: 已有老项目 8 维体检与非破坏性整改协议
 applies_to: ["老项目优化", "AI不按规则执行", "规范补全", "RAG判断"]
 priority: must
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Existing Project Audit, Context Architecture & Non-Destructive Retrofit Protocol
@@ -31,12 +31,8 @@ When optimizing an **existing** project:
 1. **DO NOT forcibly rename or move existing fixed folders/subpaths** (e.g., if the project already uses `参考资料/`, `文案工作区/`, `规范/`, or `src/`, keep them where they are so existing scripts, links, and user habits never break!).
 2. **Do NOT force strict `docs/rules/` renaming on old projects** unless the user explicitly asks for a full directory reorganization.
 3. Instead, **overlay the missing control layers in place**:
-   - Root `AGENTS.md` (pointing directly to the project's *actual* existing paths!)
-   - Root `llms.txt` (indexing the project's *actual* files!)
-   - Non-destructive YAML `frontmatter` added to existing key `.md` rule/guide files
-   - Optional local `INDEX.md` inside large existing doc directories
-   - `.agents/memory.md` for pitfalls, preferences, rejected approaches, and deprecated rules
-   - Lightweight automated validation scripts (`scripts/`) for rules the AI repeatedly breaks
+   - **In standalone bare folders**: Root `AGENTS.md` (pointing directly to actual paths), root `llms.txt`, non-destructive YAML `frontmatter`, optional `INDEX.md`, `.agents/memory.md`, and lightweight `scripts/` checks.
+   - **Inside an AgentPack managed workspace** (has `<!-- AGENTPACK:MANAGED:START -->` or `.agents/AGENTS.md`): **NEVER modify `AGENTPACK:MANAGED` blocks** in `AGENTS.md` / `CLAUDE.md` / `.agents/AGENTS.md` (append outside markers only if needed); register all existing project files into `.agents/llms.txt` and `.agents/docs/INDEX.md` (never create duplicate root `llms.txt`); bind or sync `.agents/workspace.json` `workspaceDir` to the user's actual working folder without forcing multi-level subfolders.
 
 ---
 
@@ -77,12 +73,11 @@ Scan the existing project (read-only first!) and inspect each dimension:
 1. **核心病灶诊断**：按严重度列出“为什么 AI 在这个项目里容易不按规矩执行”（对应上述 8 项中的缺失项）。
 2. **严格保留不动的既有结构**：明确向用户承诺哪些现有文件夹与路径保持原样不动。
 3. **分步补全优化清单**（标明 `[必补]` / `[建议]` / `[按需]`）：
-   - `[必补]` 新建或精简重构根目录 `AGENTS.md`（≤ 300 行、≤ 20 条硬规则、列全必读清单与冲突优先级）
-   - `[必补]` 生成根目录 `llms.txt`（覆盖项目全部现有关键文件）
+   - `[必补]` 补齐常驻入口与索引（裸项目建根目录 `AGENTS.md` 与 `llms.txt`；AgentPack 托管项目严禁改受管区块，统一将既有文件登记进 `.agents/llms.txt` 并同步 `.agents/workspace.json`）
    - `[必补]` 为现有核心规范/手册 `.md` 无损补充 YAML `frontmatter`（含 `priority` / `applies_to` / `updated`）
    - `[必补]` 建立 `.agents/memory.md`（沉淀已有踩坑、偏好与废弃规则）
    - `[建议]` 在文档较多的既有目录下补充 `INDEX.md`
-   - `[建议]` 部署通用规范自动体检脚本 `scripts/check_project.py`（从 `template-check-project.py`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成） 复制），并按需为 AI 反复违规的业务硬指标追加校验逻辑
+   - `[建议]` 部署通用规范自动体检脚本 `scripts/check_project.py`（从 `template-check-project.py`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐） 复制），并按需为 AI 反复违规的业务硬指标追加校验逻辑
    - `[按需]` 补充 `scripts/git_guard.py`、`.gitignore` 隐私防线或更新 `README.md`
 
 Wait for the user to approve (or pick which items to apply).

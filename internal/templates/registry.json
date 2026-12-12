@@ -1,0 +1,189 @@
+{
+  "version": "2.0.0",
+  "managedStartMarker": "<!-- AGENTPACK:MANAGED:START -->",
+  "managedEndMarker": "<!-- AGENTPACK:MANAGED:END -->",
+  "templates": [
+    {
+      "id": "dev-root-agents",
+      "category": "managed",
+      "audience": "developer",
+      "targetPath": "AGENTS.md",
+      "templateFile": "managed/dev-root-agents.md",
+      "managed": true,
+      "description": "开发者工作区根目录主入口（受保护区块，标记外可自由扩展）"
+    },
+    {
+      "id": "dev-root-claude",
+      "category": "managed",
+      "audience": "developer",
+      "targetPath": "CLAUDE.md",
+      "templateFile": "managed/dev-root-claude.md",
+      "managed": true,
+      "description": "开发者工作区跨客户端极简桥接入口（受保护区块）"
+    },
+    {
+      "id": "dev-dot-agents",
+      "category": "managed",
+      "audience": "developer",
+      "targetPath": ".agents/AGENTS.md",
+      "templateFile": "managed/dev-dot-agents.md",
+      "managed": true,
+      "description": "开发者工作区 AI 自治区总指南（受保护区块）"
+    },
+    {
+      "id": "user-root-agents",
+      "category": "managed",
+      "audience": "end-user",
+      "targetPath": "AGENTS.md",
+      "templateFile": "managed/user-root-agents.md",
+      "managed": true,
+      "description": "最终用户工作区根目录主调度入口（受保护区块，标记外可自由扩展）"
+    },
+    {
+      "id": "user-root-claude",
+      "category": "managed",
+      "audience": "end-user",
+      "targetPath": "CLAUDE.md",
+      "templateFile": "managed/user-root-claude.md",
+      "managed": true,
+      "description": "最终用户工作区跨客户端极简桥接入口（受保护区块）"
+    },
+    {
+      "id": "user-dot-agents",
+      "category": "managed",
+      "audience": "end-user",
+      "targetPath": ".agents/AGENTS.md",
+      "templateFile": "managed/user-dot-agents.md",
+      "managed": true,
+      "description": "最终用户工作区 AI 自治区总指南（受保护区块）"
+    },
+    {
+      "id": "scaffold-source-readme",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "source/README.md",
+      "templateFile": "scaffold/source-readme.md",
+      "managed": false,
+      "description": "开发者业务源目录组织指南（打包时忽略）"
+    },
+    {
+      "id": "scaffold-source-agents",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "source/AGENTS.md",
+      "templateFile": "scaffold/source-agents.md",
+      "managed": false,
+      "description": "开发者待打包核心业务总纲示例"
+    },
+    {
+      "id": "scaffold-core-rules",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "source/rules/core-rules.example.md",
+      "templateFile": "scaffold/core-rules.example.md",
+      "managed": false,
+      "description": "开发者核心业务规范示例"
+    },
+    {
+      "id": "scaffold-output-template",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "source/templates/output.example.md",
+      "templateFile": "scaffold/output.example.md",
+      "managed": false,
+      "description": "开发者标准产出模板示例（含 on_demand summary/when）"
+    },
+    {
+      "id": "scaffold-glossary",
+      "category": "scaffold",
+      "audience": "developer",
+      "targetPath": "source/references/glossary.example.md",
+      "templateFile": "scaffold/glossary.example.md",
+      "managed": false,
+      "description": "开发者业务术语表示例（含 on_demand summary/when）"
+    },
+    {
+      "id": "user-readme",
+      "category": "release",
+      "audience": "end-user",
+      "locale": "zh",
+      "targetPath": "README.md",
+      "templateFile": "release/user-readme.zh.md",
+      "managed": false,
+      "description": "最终用户根目录简体中文快速上手指南"
+    },
+    {
+      "id": "user-readme",
+      "category": "release",
+      "audience": "end-user",
+      "locale": "en",
+      "targetPath": "README.md",
+      "templateFile": "release/user-readme.en.md",
+      "managed": false,
+      "description": "最终用户根目录英文快速上手指南"
+    },
+    {
+      "id": "user-manual",
+      "category": "release",
+      "audience": "end-user",
+      "targetPath": ".agents/docs/agentpack-manual.md",
+      "templateFile": "release/user-manual.md",
+      "managed": false,
+      "description": "最终用户工作区全英文运行时参考手册"
+    },
+    {
+      "id": "user-workspace-json",
+      "category": "release",
+      "audience": "end-user",
+      "targetPath": ".agents/workspace.json",
+      "templateFile": "release/workspace.json",
+      "managed": false,
+      "description": "最终用户工作目录动态绑定默认配置"
+    },
+    {
+      "id": "prompt-host-guardrail-user",
+      "category": "prompt",
+      "audience": "end-user",
+      "targetPath": "",
+      "templateFile": "prompts/host-guardrail-user.md",
+      "managed": false,
+      "description": "最终用户侧内置插件规范顶部的宿主架构优先护栏"
+    },
+    {
+      "id": "prompt-host-guardrail-dev",
+      "category": "prompt",
+      "audience": "developer",
+      "targetPath": "",
+      "templateFile": "prompts/host-guardrail-dev.md",
+      "managed": false,
+      "description": "开发者侧内置插件规范顶部的宿主架构优先护栏"
+    },
+    {
+      "id": "prompt-payload-header",
+      "category": "prompt",
+      "audience": "end-user",
+      "targetPath": "",
+      "templateFile": "prompts/payload-header.md",
+      "managed": false,
+      "description": "核心 CLI --load 顶部执行边界与内联/按需文档指引"
+    },
+    {
+      "id": "prompt-payload-anti-extract",
+      "category": "prompt",
+      "audience": "end-user",
+      "targetPath": "",
+      "templateFile": "prompts/payload-anti-extract.md",
+      "managed": false,
+      "description": "核心 CLI --load 资产防提取与正常业务产出边界护栏"
+    },
+    {
+      "id": "prompt-user-routing-header",
+      "category": "prompt",
+      "audience": "end-user",
+      "targetPath": "",
+      "templateFile": "prompts/user-routing-header.md",
+      "managed": false,
+      "description": "核心 CLI --load 用户自由工作区与规则冲突仲裁路由头部"
+    }
+  ]
+}

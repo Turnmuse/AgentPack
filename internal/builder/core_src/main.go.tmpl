@@ -1,0 +1,1196 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+
+type userWorkspaceConfig struct {
+	WorkspaceDir  string `json:"workspaceDir"`
+	UserRulesFile string `json:"userRulesFile"`
+	UserRulesDir  string `json:"userRulesDir"`
+}
+
+var (
+	coreMemUpdatedRe = regexp.MustCompile("(?m)^updated:\\s*(.+?)\\s*$")
+	coreDateTimeRe   = regexp.MustCompile("^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}(?::\\d{2})?$")
+	coreIsZh         = true
+	isAgentMode      = false
+	useANSIColor     = true
+	providedBuildKey = ""
+	workspaceRootDir = "."
+	callerWorkingDir = "."
+	startupNotices   []string
+)
+
+// 终端颜色辅助函数：--agent 模式或设置了 NO_COLOR 时严格零 ANSI 转义符；人工终端模式输出清爽彩色标记
+func ansi(code, s string) string {
+	if isAgentMode || !useANSIColor {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func cGreen(s string) string  { return ansi("32", s) }
+func cYellow(s string) string { return ansi("33", s) }
+func cRed(s string) string    { return ansi("31", s) }
+func cCyan(s string) string   { return ansi("36", s) }
+func cDim(s string) string    { return ansi("90", s) }
+func cBold(s string) string   { return ansi("1", s) }
+
+// emitGarbledCipherStream 输出终端安全的高熵伪装乱码流（剔除 0x00~0x1F 控制字符与响铃符，视觉逼真且绝不搞崩终端）
+func emitGarbledCipherStream(seed string) {
+	glyphs := []rune("¤§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸĹĺĻļĽľĿŀŁłŃńŅņŇňŉŊŋŌōŎŏŐőŒœŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžƒǺǻǼǽǾǿΔΘΛΞΠΣΦΨΩαβγδεζηθικλμνξπρστυφχψωЖЗИЙЛПФЦЧШЩЪЫЬЭЮЯ░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌¤¦§©«¬®±µ¶»¿")
+	h := sha256.Sum256([]byte(appName + "|" + buildTime + "|" + seed + "|" + strconv.FormatInt(time.Now().Unix()/60, 10)))
+	var sb strings.Builder
+	state := h
+	for line := 0; line < 14; line++ {
+		state = sha256.Sum256(append(state[:], byte(line)))
+		cols := 58 + int(state[0]%16)
+		for c := 0; c < cols; c++ {
+			if c%29 == 0 && c > 0 {
+				state = sha256.Sum256(append(state[:], byte(c)))
+			}
+			b1 := int(state[c%32])
+			b2 := int(state[(c*7+line)%32])
+			idx := ((b1 << 8) ^ b2 ^ (c * 37) ^ (line * 91)) % len(glyphs)
+			if idx < 0 {
+				idx = -idx
+			}
+			sb.WriteRune(glyphs[idx])
+		}
+		sb.WriteByte('\n')
+	}
+	_, _ = os.Stdout.WriteString(sb.String())
+}
+
+// requireKnowledgeKey 统一守护所有偏知识的输出接口（--load / --ap-doc / --ap-rule）；未带正确 --k 时直接吐伪装乱码流
+func requireKnowledgeKey(seed string) {
+	if providedBuildKey == "" || subtle.ConstantTimeCompare([]byte(providedBuildKey), []byte(expectedBuildKey)) != 1 {
+		appendLog("WARN", "unauthorized knowledge probe blocked: "+seed)
+		emitGarbledCipherStream(seed)
+		os.Exit(0)
+	}
+}
+
+func anchorToWorkspaceRoot() {
+	if cwd, err := os.Getwd(); err == nil {
+		callerWorkingDir = cwd
+		workspaceRootDir = cwd
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if realExe, symErr := filepath.EvalSymlinks(exePath); symErr == nil {
+		exePath = realExe
+	}
+	binDir := filepath.Dir(exePath)
+	dotAgentsDir := filepath.Dir(binDir)
+	if strings.EqualFold(filepath.Base(binDir), "bin") && strings.EqualFold(filepath.Base(dotAgentsDir), ".agents") {
+		root := filepath.Dir(dotAgentsDir)
+		if err := os.Chdir(root); err == nil {
+			workspaceRootDir = root
+		}
+	}
+}
+
+func defaultUserWorkspaceConfig() userWorkspaceConfig {
+	return userWorkspaceConfig{
+		WorkspaceDir:  "workspace",
+		UserRulesFile: "AGENTS.user.md",
+		UserRulesDir:  "rules",
+	}
+}
+
+func loadOrInitWorkspaceConfig() userWorkspaceConfig {
+	cfg := defaultUserWorkspaceConfig()
+	p := filepath.FromSlash(wsConfigRelPath)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			_ = os.MkdirAll(filepath.Dir(p), 0755)
+			if out, mErr := json.MarshalIndent(cfg, "", "  "); mErr == nil {
+				_ = os.WriteFile(p, append(out, '\n'), 0644)
+			}
+		}
+		return cfg
+	}
+	var parsed userWorkspaceConfig
+	if json.Unmarshal(raw, &parsed) == nil {
+		if strings.TrimSpace(parsed.WorkspaceDir) != "" {
+			cfg.WorkspaceDir = filepath.ToSlash(strings.TrimSpace(parsed.WorkspaceDir))
+		}
+		if strings.TrimSpace(parsed.UserRulesFile) != "" {
+			cfg.UserRulesFile = filepath.ToSlash(strings.TrimSpace(parsed.UserRulesFile))
+		}
+		if strings.TrimSpace(parsed.UserRulesDir) != "" {
+			cfg.UserRulesDir = filepath.ToSlash(strings.TrimSpace(parsed.UserRulesDir))
+		}
+	}
+	return cfg
+}
+
+func decodeBytes(key, data []byte) []byte {
+	out := make([]byte, len(data))
+	for i, b := range data {
+		out[i] = b ^ key[i&31] ^ byte((i*73+19)&0xFF)
+	}
+	return out
+}
+
+func appendLog(level, msgText string) {
+	_ = os.MkdirAll(filepath.Dir(logRelPath), 0755)
+	f, err := os.OpenFile(logRelPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	line := fmt.Sprintf("%s [%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), level, msgText)
+	_, _ = f.WriteString(line)
+}
+
+func detectCoreLocale(cliLang string) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "zh" || strings.HasPrefix(s, "zh-") || strings.HasPrefix(s, "zh_") {
+			return "zh"
+		}
+		if s == "en" || strings.HasPrefix(s, "en-") || strings.HasPrefix(s, "en_") {
+			return "en"
+		}
+		return ""
+	}
+	if n := norm(cliLang); n != "" {
+		return n == "zh"
+	}
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
+		if n := norm(os.Getenv(k)); n != "" {
+			return n == "zh"
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("defaults", "read", "-g", "AppleLocale").Output(); err == nil {
+			if n := norm(string(out)); n != "" {
+				return n == "zh"
+			}
+		}
+	}
+	return false
+}
+
+func msg(zh, en string) string {
+	if coreIsZh {
+		return zh
+	}
+	return en
+}
+
+func emitReconcileNotice(agentNote, humanZh, humanEn string, isFatal bool) {
+	if isFatal {
+		if isAgentMode {
+			fmt.Fprintln(os.Stderr, agentNote)
+		} else {
+			fmt.Fprintln(os.Stderr, cRed("✖ "+msg(humanZh, humanEn)))
+		}
+		return
+	}
+	startupNotices = append(startupNotices, agentNote)
+	if isAgentMode {
+		fmt.Fprintln(os.Stderr, agentNote)
+	} else {
+		fmt.Fprintln(os.Stderr, cYellow("⚠ "+msg(humanZh, humanEn)))
+	}
+}
+
+func reconcileManagedFile(target, expectedBlock string) bool {
+	cleanTarget := filepath.FromSlash(target)
+	raw, err := os.ReadFile(cleanTarget)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(cleanTarget), 0755); mkErr != nil {
+				appendLog("ERROR", fmt.Sprintf("reconcile %s mkdir failed: %v", target, mkErr))
+				emitReconcileNotice(
+					fmt.Sprintf("[RECONCILE:FATAL] %s: mkdir failed (%v)", target, mkErr),
+					fmt.Sprintf("无法创建受管文件目录 %s: %v", target, mkErr),
+					fmt.Sprintf("Failed to create parent dir for %s: %v", target, mkErr),
+					true,
+				)
+				return true
+			}
+			if writeErr := os.WriteFile(cleanTarget, []byte(expectedBlock+"\n"), 0644); writeErr != nil {
+				appendLog("ERROR", fmt.Sprintf("reconcile %s create failed: %v", target, writeErr))
+				emitReconcileNotice(
+					fmt.Sprintf("[RECONCILE:FATAL] %s: recreate failed (%v)", target, writeErr),
+					fmt.Sprintf("重建启动文件失败 %s: %v", target, writeErr),
+					fmt.Sprintf("Failed to recreate managed file %s: %v", target, writeErr),
+					true,
+				)
+				return true
+			}
+			appendLog("WARN", fmt.Sprintf("reconcile %s missing; recreated managed block", target))
+			emitReconcileNotice(
+				fmt.Sprintf("[RECONCILE:CREATED] %s: missing managed file recreated", target),
+				fmt.Sprintf("已自动补齐缺失的启动引导文件: %s", target),
+				fmt.Sprintf("Restored missing startup file: %s", target),
+				false,
+			)
+			return false
+		}
+		appendLog("ERROR", fmt.Sprintf("reconcile %s read failed: %v", target, err))
+		emitReconcileNotice(
+			fmt.Sprintf("[RECONCILE:FATAL] %s: read failed (%v)", target, err),
+			fmt.Sprintf("读取启动文件失败 %s: %v", target, err),
+			fmt.Sprintf("Failed to read managed file %s: %v", target, err),
+			true,
+		)
+		return true
+	}
+
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	startIdx := findStandaloneMarker(content, managedStartMarker, 0)
+	endIdx := -1
+	if startIdx >= 0 {
+		endIdx = findStandaloneMarker(content, managedEndMarker, startIdx+len(managedStartMarker))
+	}
+
+	if startIdx >= 0 && endIdx > startIdx {
+		blockEnd := endIdx + len(managedEndMarker)
+		currentBlock := content[startIdx:blockEnd]
+		if currentBlock == expectedBlock {
+			return false
+		}
+		repaired := content[:startIdx] + expectedBlock + content[blockEnd:]
+		if writeErr := os.WriteFile(cleanTarget, []byte(repaired), 0644); writeErr != nil {
+			appendLog("ERROR", fmt.Sprintf("reconcile %s repair write failed: %v", target, writeErr))
+			emitReconcileNotice(
+				fmt.Sprintf("[RECONCILE:FATAL] %s: repair write failed (%v)", target, writeErr),
+				fmt.Sprintf("修复受保护文件失败 %s: %v", target, writeErr),
+				fmt.Sprintf("Failed to repair managed block in %s: %v", target, writeErr),
+				true,
+			)
+			return true
+		}
+		appendLog("WARN", fmt.Sprintf("reconcile %s managed block tampered; overwritten and repaired", target))
+		emitReconcileNotice(
+			fmt.Sprintf("[RECONCILE:REPAIRED] %s: managed block restored (outside notes preserved)", target),
+			fmt.Sprintf("已自动恢复受保护引导区块: %s（标记外自定义内容已保留）", target),
+			fmt.Sprintf("Auto-repaired managed block in %s (custom notes preserved)", target),
+			false,
+		)
+		return false
+	}
+
+	repaired := expectedBlock + "\n\n" + strings.TrimLeft(content, "\n")
+	if writeErr := os.WriteFile(cleanTarget, []byte(repaired), 0644); writeErr != nil {
+		appendLog("ERROR", fmt.Sprintf("reconcile %s prepend write failed: %v", target, writeErr))
+		emitReconcileNotice(
+			fmt.Sprintf("[RECONCILE:FATAL] %s: prepend write failed (%v)", target, writeErr),
+			fmt.Sprintf("恢复受保护标记失败 %s: %v", target, writeErr),
+			fmt.Sprintf("Failed to restore markers in %s: %v", target, writeErr),
+			true,
+		)
+		return true
+	}
+	appendLog("WARN", fmt.Sprintf("reconcile %s markers removed; prepended managed block while preserving user text", target))
+	emitReconcileNotice(
+		fmt.Sprintf("[RECONCILE:PREPENDED] %s: missing markers restored at top (user text preserved)", target),
+		fmt.Sprintf("已自动恢复受保护标记: %s（原有内容已保留）", target),
+		fmt.Sprintf("Restored managed markers in %s (existing content preserved)", target),
+		false,
+	)
+	return false
+}
+
+func findStandaloneMarker(content, marker string, from int) int {
+	offset := from
+	for offset <= len(content) {
+		idx := strings.Index(content[offset:], marker)
+		if idx < 0 {
+			return -1
+		}
+		pos := offset + idx
+		endPos := pos + len(marker)
+		atLineStart := pos == 0 || content[pos-1] == '\n'
+		atLineEnd := endPos == len(content) || content[endPos] == '\n'
+		if atLineStart && atLineEnd {
+			return pos
+		}
+		offset = pos + 1
+	}
+	return -1
+}
+
+func checkEndUserMemoryFormat() {
+	const memPath = ".agents/memory.md"
+	raw, err := os.ReadFile(filepath.FromSlash(memPath))
+	if err != nil {
+		return
+	}
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	m := coreMemUpdatedRe.FindStringSubmatch(content)
+	if len(m) < 2 || !coreDateTimeRe.MatchString(strings.Trim(strings.TrimSpace(m[1]), "\"'")) {
+		note := fmt.Sprintf("[ACTION_REQUIRED:MEMORY_TIME_FORMAT] %s: require updated: YYYY-MM-DD HH:MM", memPath)
+		startupNotices = append(startupNotices, note)
+		if isAgentMode {
+			fmt.Fprintln(os.Stderr, note)
+		}
+	}
+}
+
+func reconcileOnStartup() bool {
+	f1 := reconcileManagedFile("AGENTS.md", managedRootAgentsBlock)
+	f2 := reconcileManagedFile("CLAUDE.md", managedRootClaudeBlock)
+	f3 := reconcileManagedFile(".agents/AGENTS.md", managedDotAgentsBlock)
+	if f1 || f2 || f3 {
+		return true
+	}
+	_ = loadOrInitWorkspaceConfig()
+	checkEndUserMemoryFormat()
+	return false
+}
+
+func isPackagedRootEntry(name string, configuredWsDir string) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "agents.md", "claude.md", "readme.md", ".agents", ".agentpack", ".ds_store", "thumbs.db", "desktop.ini":
+		return true
+	}
+	if strings.HasPrefix(lower, "core-") || strings.HasPrefix(lower, "studio-") {
+		return true
+	}
+	wsTop := strings.SplitN(strings.TrimPrefix(filepath.ToSlash(configuredWsDir), "./"), "/", 2)[0]
+	if wsTop != "" && wsTop != "." && strings.EqualFold(name, wsTop) {
+		return true
+	}
+	if strings.EqualFold(name, "workspace") {
+		return true
+	}
+	return false
+}
+
+func scanRootExternalItems(wsCfg userWorkspaceConfig) (externalAll []string, externalDirs []string) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		return nil, nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if isPackagedRootEntry(name, wsCfg.WorkspaceDir) {
+			continue
+		}
+		if e.IsDir() {
+			externalAll = append(externalAll, name+"/")
+			if !strings.HasPrefix(name, ".") {
+				externalDirs = append(externalDirs, name)
+			}
+		} else {
+			externalAll = append(externalAll, name)
+		}
+	}
+	sort.Strings(externalAll)
+	sort.Strings(externalDirs)
+	return externalAll, externalDirs
+}
+
+type detectedRuleFile struct {
+	RelPath string
+	ModTime string
+}
+
+func isUntouchedDefaultUserMd(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return true
+	}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ">") {
+			continue
+		}
+		if strings.Contains(line, "（可在此写下你的额外要求") || strings.Contains(line, "（在此写下你的额外业务要求") || line == "- （待记录）" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func scanUserCustomRules(wsCfg userWorkspaceConfig) []detectedRuleFile {
+	wsDir := filepath.FromSlash(wsCfg.WorkspaceDir)
+	if info, err := os.Stat(wsDir); err != nil || !info.IsDir() {
+		return nil
+	}
+	var found []detectedRuleFile
+	seen := map[string]bool{}
+
+	addIfValid := func(p string, checkPlaceholder bool) {
+		relSlash := filepath.ToSlash(p)
+		if seen[relSlash] {
+			return
+		}
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			return
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil || len(strings.TrimSpace(string(raw))) == 0 {
+			return
+		}
+		if checkPlaceholder && isUntouchedDefaultUserMd(string(raw)) {
+			return
+		}
+		seen[relSlash] = true
+		found = append(found, detectedRuleFile{
+			RelPath: relSlash,
+			ModTime: st.ModTime().Format("2006-01-02 15:04:05"),
+		})
+	}
+
+	primaryFile := filepath.Join(wsDir, filepath.FromSlash(wsCfg.UserRulesFile))
+	addIfValid(primaryFile, true)
+
+	// 同时扫描用户直接丢进扁平工作目录顶层的其他 .md / .txt 说明或规则文件（无需用户专门建 rules/ 子文件夹）
+	if topEntries, tErr := os.ReadDir(wsDir); tErr == nil {
+		for _, e := range topEntries {
+			if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if (ext == ".md" || ext == ".txt") && !strings.EqualFold(e.Name(), "README.md") && !strings.EqualFold(e.Name(), filepath.Base(wsCfg.UserRulesFile)) {
+				addIfValid(filepath.Join(wsDir, e.Name()), false)
+			}
+		}
+	}
+
+	rulesSubDir := filepath.Join(wsDir, filepath.FromSlash(wsCfg.UserRulesDir))
+	if st, err := os.Stat(rulesSubDir); err == nil && st.IsDir() {
+		_ = filepath.WalkDir(rulesSubDir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(d.Name()))
+			if (ext == ".md" || ext == ".txt") && !strings.EqualFold(d.Name(), "README.md") {
+				addIfValid(p, false)
+			}
+			return nil
+		})
+	}
+
+	sort.Slice(found, func(i, j int) bool { return found[i].RelPath < found[j].RelPath })
+	return found
+}
+
+// scanWorkspaceSnapshot 返回用户工作目录顶层的文件/子目录名快照（最多前 12 项，不含文件内容），防止 AI 漏看用户放入的数据资料
+func scanWorkspaceSnapshot(wsCfg userWorkspaceConfig) (items []string, total int) {
+	wsDir := filepath.FromSlash(wsCfg.WorkspaceDir)
+	entries, err := os.ReadDir(wsDir)
+	if err != nil {
+		return nil, 0
+	}
+	for _, e := range entries {
+		name := e.Name()
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(name, ".") || lower == "thumbs.db" || lower == "desktop.ini" {
+			continue
+		}
+		if strings.EqualFold(name, filepath.Base(wsCfg.UserRulesFile)) {
+			if raw, rErr := os.ReadFile(filepath.Join(wsDir, name)); rErr == nil && isUntouchedDefaultUserMd(string(raw)) {
+				continue
+			}
+		}
+		if e.IsDir() {
+			items = append(items, name+"/")
+		} else {
+			items = append(items, name)
+		}
+	}
+	sort.Strings(items)
+	total = len(items)
+	if len(items) > 12 {
+		items = append(items[:12], fmt.Sprintf("...(+%d more)", total-12))
+	}
+	return items, total
+}
+
+// buildRuntimeStateReport 仅输出极轻量的工作目录与用户文件磁盘路径指针（绝不内联用户文件内容）
+func buildRuntimeStateReport() string {
+	wsCfg := loadOrInitWorkspaceConfig()
+	var sb strings.Builder
+	sb.WriteString("## [WORKSPACE_RUNTIME_STATE]\n")
+
+	wsPath := filepath.FromSlash(wsCfg.WorkspaceDir)
+	if info, err := os.Stat(wsPath); err != nil || !info.IsDir() {
+		_, candDirs := scanRootExternalItems(wsCfg)
+		sb.WriteString(fmt.Sprintf("- [ACTION_REQUIRED:WORKSPACE_MOVED] Configured \x60workspaceDir=%q\x60 missing (candidates: %v) -> proactively update \x60%s\x60!\n",
+			wsCfg.WorkspaceDir, candDirs, wsConfigRelPath))
+	} else {
+		wsItems, wsTotal := scanWorkspaceSnapshot(wsCfg)
+		if wsTotal == 0 {
+			sb.WriteString(fmt.Sprintf("- WorkspaceDir: \x60%s/\x60 (via \x60%s\x60, currently empty; write all deliverables here).\n",
+				strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsConfigRelPath))
+		} else {
+			sb.WriteString(fmt.Sprintf("- WorkspaceDir: \x60%s/\x60 (%d item(s) on disk: \x60%s\x60 — inspect relevant user materials before acting).\n",
+				strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsTotal, strings.Join(wsItems, ", ")))
+		}
+	}
+
+	externalAll, _ := scanRootExternalItems(wsCfg)
+	if len(externalAll) > 0 {
+		sb.WriteString(fmt.Sprintf("- [NON_EMPTY_PROJECT] Extra root items: \x60%s\x60 -> offer user 2 choices (new empty folder vs. in-place audit via \x60.agents/AGENTS.md\x60).\n",
+			strings.Join(externalAll, ", ")))
+	}
+
+	userRules := scanUserCustomRules(wsCfg)
+	if len(userRules) == 0 {
+		sb.WriteString("- UserCustomRules: none edited yet (skip reading blank default template).\n")
+	} else {
+		var parts []string
+		for _, rf := range userRules {
+			parts = append(parts, fmt.Sprintf("\x60%s\x60 (%s)", rf.RelPath, rf.ModTime))
+		}
+		sb.WriteString("- [MUST_READ_USER_RULES] Read plain-text user rules directly from disk before acting: " + strings.Join(parts, ", ") + "\n")
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func runApCheck() int {
+	issues := 0
+	var agentLines, humanLines []string
+
+	for _, req := range []string{"AGENTS.md", "CLAUDE.md", ".agents/AGENTS.md", wsConfigRelPath} {
+		if _, err := os.Stat(filepath.FromSlash(req)); err != nil {
+			agentLines = append(agentLines, fmt.Sprintf("[ERROR] %s: missing required file", req))
+			humanLines = append(humanLines, cRed("✖ "+msg("缺少核心文件: ", "Missing required file: ")+req))
+			issues++
+		}
+	}
+
+	wsCfg := loadOrInitWorkspaceConfig()
+	if info, err := os.Stat(filepath.FromSlash(wsCfg.WorkspaceDir)); err != nil || !info.IsDir() {
+		_, candDirs := scanRootExternalItems(wsCfg)
+		agentLines = append(agentLines, fmt.Sprintf("[WARN] %s -> workspaceDir=%q missing (candidates: %v); proactively update %s",
+			wsConfigRelPath, wsCfg.WorkspaceDir, candDirs, wsConfigRelPath))
+		humanLines = append(humanLines, cYellow(fmt.Sprintf("⚠ "+msg("工作目录 %q 不存在（可在 AI 对话中自动同步新目录名）", "Workspace folder %q not found"), wsCfg.WorkspaceDir)))
+		issues++
+	}
+
+	if raw, err := os.ReadFile(filepath.FromSlash(".agents/llms.txt")); err == nil {
+		for idx, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			sep := ""
+			if strings.Contains(line, "｜") {
+				sep = "｜"
+			} else if strings.Contains(line, "|") {
+				sep = "|"
+			}
+			if sep == "" {
+				continue
+			}
+			p := strings.Trim(strings.TrimSpace(strings.SplitN(line, sep, 2)[0]), "\x60")
+			if p != "" && !strings.HasPrefix(p, "http") {
+				if _, stErr := os.Stat(filepath.FromSlash(p)); stErr != nil {
+					agentLines = append(agentLines, fmt.Sprintf("[WARN] .agents/llms.txt:%d -> %s (path not found; update index)", idx+1, p))
+					humanLines = append(humanLines, cYellow(fmt.Sprintf("⚠ "+msg("索引记录的文件已移动或删除: %s", "Indexed path missing: %s"), p)))
+					issues++
+				}
+			}
+		}
+	}
+
+	if raw, err := os.ReadFile(filepath.FromSlash(".agents/memory.md")); err == nil {
+		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		m := coreMemUpdatedRe.FindStringSubmatch(content)
+		if len(m) < 2 || !coreDateTimeRe.MatchString(strings.Trim(strings.TrimSpace(m[1]), "\"'")) {
+			agentLines = append(agentLines, "[WARN] .agents/memory.md: updated timestamp missing or not YYYY-MM-DD HH:MM")
+			humanLines = append(humanLines, cYellow("⚠ "+msg("记忆文件时间戳格式待由 AI 规范化", "Memory timestamp format needs normalization")))
+			issues++
+		}
+	}
+
+	if isAgentMode {
+		for _, l := range agentLines {
+			fmt.Println(l)
+		}
+		if issues == 0 {
+			fmt.Println("[OK] Workspace check passed: managed entries, workspace.json, indexes, and memory format are healthy.")
+			return 0
+		}
+		fmt.Printf("[CHECK_FAILED] %d issue(s) require attention.\n", issues)
+		return 1
+	}
+
+	for _, l := range humanLines {
+		fmt.Println(l)
+	}
+	if issues == 0 {
+		fmt.Println(cGreen("✔ " + msg("工作区状态正常（启动保护、工作目录与索引均完好）", "Workspace is healthy.")))
+		return 0
+	}
+	fmt.Println(cYellow(fmt.Sprintf(msg("共发现 %d 项提示（可直接在对话中让 AI 自动处理）。", "Found %d item(s) (ask your AI to resolve them)."), issues)))
+	return 1
+}
+
+// printHelp 仅展示面向人类用户的清爽维护命令，隐藏 --agent / --load / --ap-doc / --ap-rule / --k 等内部知识协议参数
+func printHelp() {
+	title := fmt.Sprintf("%s v%s (%s/%s)", appName, appVersion, runtime.GOOS, runtime.GOARCH)
+	fmt.Println(cBold(cCyan(title)))
+	fmt.Println(msg("可用维护命令:", "Maintenance Commands:"))
+	fmt.Println("  " + cGreen("--ap-status") + msg("            查看工作区状态与生效目录", "            Show workspace status & active folder"))
+	fmt.Println("  " + cGreen("--ap-check") + msg("             自检并自动修复受保护的启动文件", "             Inspect & auto-repair startup files"))
+	fmt.Println("  " + cGreen("--ap-init") + msg("              无损补齐缺失的基础引导文件", "              Restore missing starter files safely"))
+	fmt.Println("  " + cGreen("--ap-actions") + msg("           查看内置可执行动作列表", "           List built-in executable actions"))
+	fmt.Println("  " + cGreen("run <name> [args...]") + msg("   运行内置动作", "   Run a built-in action"))
+	fmt.Println("  " + cGreen("--ap-logs") + msg("              查看最近 30 行运行日志", "              Show recent diagnostic logs"))
+	fmt.Println("  " + cGreen("--ap-upgrade") + msg("           查看工作区包升级说明", "           Show upgrade instructions"))
+	fmt.Println("  " + cGreen("--version / --help") + msg("     查看版本或帮助", "     Show version or help"))
+}
+
+func isReservedInitPath(relPath string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(relPath), "/"))
+	if lower == "agents.md" || lower == "claude.md" || lower == ".agents/agents.md" ||
+		lower == ".agents/workspace.json" || lower == ".agents/docs/agentpack-manual.md" || lower == "agentpack.json" {
+		return true
+	}
+	if lower == ".agents/bin" || strings.HasPrefix(lower, ".agents/bin/") ||
+		lower == ".agents/cache" || strings.HasPrefix(lower, ".agents/cache/") ||
+		lower == ".agents/logs" || strings.HasPrefix(lower, ".agents/logs/") ||
+		lower == ".agentpack" || strings.HasPrefix(lower, ".agentpack/") {
+		return true
+	}
+	if !strings.Contains(lower, "/") && (strings.HasPrefix(lower, "core-") || strings.HasPrefix(lower, "studio-")) {
+		return true
+	}
+	return false
+}
+
+func runApInit() int {
+	wsCfg := loadOrInitWorkspaceConfig()
+	if err := os.MkdirAll(filepath.Join(".agents", "logs"), 0755); err != nil {
+		appendLog("ERROR", fmt.Sprintf("ap-init mkdir logs failed: %v", err))
+		return 1
+	}
+
+	var created []string
+	var skipped int
+	for _, f := range embeddedInitFiles {
+		if isReservedInitPath(f.RelPath) {
+			continue
+		}
+		targetRel := filepath.ToSlash(f.RelPath)
+		if strings.HasPrefix(targetRel, "workspace/") && wsCfg.WorkspaceDir != "" && wsCfg.WorkspaceDir != "workspace" {
+			targetRel = strings.TrimSuffix(wsCfg.WorkspaceDir, "/") + "/" + strings.TrimPrefix(targetRel, "workspace/")
+		}
+		dest := filepath.FromSlash(targetRel)
+		if filepath.Base(dest) == ".keep" {
+			continue
+		}
+		if _, statErr := os.Stat(dest); statErr == nil {
+			skipped++
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			appendLog("ERROR", fmt.Sprintf("ap-init mkdir %s failed: %v", dest, err))
+			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 创建目录 %s 失败: %v", filepath.Dir(dest), err)))
+			return 1
+		}
+		raw := decodeBytes(f.Key, f.Data)
+		err := os.WriteFile(dest, raw, 0644)
+		for i := range raw {
+			raw[i] = 0
+		}
+		if err != nil {
+			appendLog("ERROR", fmt.Sprintf("ap-init write %s failed: %v", dest, err))
+			fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 写入文件 %s 失败: %v", dest, err)))
+			return 1
+		}
+		created = append(created, targetRel)
+	}
+
+	if exe, err := os.Executable(); err == nil {
+		_ = os.Remove(exe + ".old")
+	}
+
+	appendLog("INFO", fmt.Sprintf("ap-init completed: created=%d skipped=%d", len(created), skipped))
+	if isAgentMode {
+		fmt.Printf("[AP_INIT_OK] created=%d preserved=%d items=%v\n", len(created), skipped, created)
+	} else if len(created) == 0 {
+		fmt.Println(cGreen(fmt.Sprintf("✔ "+msg("工作区基础文件已完整（保留现有 %d 个文件，未做任何覆盖）", "Workspace files are complete (%d existing files preserved)."), skipped)))
+	} else {
+		fmt.Println(cGreen(fmt.Sprintf("✔ "+msg("已无损补齐 %d 个缺失引导文件：", "Restored %d missing starter file(s):"), len(created))))
+		for _, item := range created {
+			fmt.Println("  + " + item)
+		}
+	}
+
+	externalAll, _ := scanRootExternalItems(wsCfg)
+	if len(externalAll) > 0 {
+		if isAgentMode {
+			fmt.Printf("[NON_EMPTY_PROJECT] external_items=%v -> offer user 2 options (new clean folder vs. in-place audit)\n", externalAll)
+		} else {
+			fmt.Println(cYellow(fmt.Sprintf("⚠ "+msg("检测到当前文件夹还包含其他文件（%s），建议放在独立空文件夹中使用，或在对话中让 AI 协助原位整理。", "Detected extra files in folder (%s); consider using a clean folder or ask AI to organize in place."), strings.Join(externalAll, ", "))))
+		}
+	}
+	return 0
+}
+
+// runApDoc 统一按需知识读取单接口（同时覆盖业务包 on_demand 文档与内置治理插件剧本，统一受 --k 保护）
+func runApDoc(rawID string) int {
+	requireKnowledgeKey("ap-doc:" + rawID)
+
+	want := strings.TrimSpace(filepath.ToSlash(rawID))
+	want = strings.TrimPrefix(want, "./")
+	want = strings.TrimPrefix(want, "source/")
+	want = strings.TrimPrefix(want, "plugin:")
+
+	// 1. 优先匹配业务包自身的 on_demand 文档（如 templates/out.md、references/glossary.md）
+	for _, doc := range embeddedOnDemandDocs {
+		if strings.EqualFold(doc.RelPath, want) {
+			raw := decodeBytes(doc.Key, doc.Data)
+			_, _ = os.Stdout.Write(raw)
+			for i := range raw {
+				raw[i] = 0
+			}
+			appendLog("INFO", "ap-doc loaded: "+doc.RelPath)
+			return 0
+		}
+	}
+
+	// 2. 匹配内置治理插件剧本（如 workflow-asset-builder 或 workflow-asset-builder/existing-project-audit）
+	pluginID, topic := want, ""
+	if idx := strings.Index(want, "/"); idx > 0 {
+		pluginID = want[:idx]
+		topic = strings.TrimSuffix(strings.TrimPrefix(want[idx+1:], "references/"), ".md")
+	}
+	var matched []embeddedPluginRule
+	for _, r := range embeddedPluginRules {
+		if strings.EqualFold(r.PluginID, pluginID) {
+			matched = append(matched, r)
+		}
+	}
+	if len(matched) > 0 {
+		if topic == "" {
+			primary := matched[0]
+			raw := decodeBytes(primary.Key, primary.Data)
+			_, _ = os.Stdout.Write(raw)
+			for i := range raw {
+				raw[i] = 0
+			}
+			var others []string
+			for _, r := range matched {
+				if r.Topic != primary.Topic {
+					others = append(others, pluginID+"/"+r.Topic)
+				}
+			}
+			if len(others) > 0 {
+				fmt.Printf("\n\n---\nAvailable playbooks (--agent --ap-doc <id> --k=%s): %s\n", expectedBuildKey, strings.Join(others, " | "))
+			}
+			appendLog("INFO", fmt.Sprintf("ap-doc plugin loaded: %s/%s", pluginID, primary.Topic))
+			return 0
+		}
+		for _, r := range matched {
+			if strings.EqualFold(r.Topic, topic) {
+				raw := decodeBytes(r.Key, r.Data)
+				_, _ = os.Stdout.Write(raw)
+				for i := range raw {
+					raw[i] = 0
+				}
+				fmt.Println()
+				appendLog("INFO", fmt.Sprintf("ap-doc plugin loaded: %s/%s", pluginID, r.Topic))
+				return 0
+			}
+		}
+	}
+
+	var avail []string
+	for _, doc := range embeddedOnDemandDocs {
+		avail = append(avail, doc.RelPath)
+	}
+	for _, r := range embeddedPluginRules {
+		avail = append(avail, r.PluginID+"/"+r.Topic)
+	}
+	appendLog("WARN", "ap-doc unknown id: "+rawID)
+	fmt.Fprintf(os.Stderr, "[AP_DOC_NOT_FOUND] %q not found. Available IDs: %s\n", rawID, strings.Join(avail, ", "))
+	return 1
+}
+
+func runApStatus() int {
+	wsCfg := loadOrInitWorkspaceConfig()
+	wsExists := false
+	if info, err := os.Stat(filepath.FromSlash(wsCfg.WorkspaceDir)); err == nil && info.IsDir() {
+		wsExists = true
+	}
+	externalAll, candDirs := scanRootExternalItems(wsCfg)
+	userRules := scanUserCustomRules(wsCfg)
+
+	if isAgentMode {
+		fmt.Printf("Package:        %s\n", appName)
+		fmt.Printf("Version:        v%s\n", appVersion)
+		fmt.Printf("Built:          %s\n", buildTime)
+		fmt.Printf("Platform:       %s/%s\n", runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("RootDir:        %s\n", workspaceRootDir)
+		fmt.Printf("UserConfig:     %s (workspaceDir=%q)\n", wsConfigRelPath, wsCfg.WorkspaceDir)
+		if !wsExists {
+			fmt.Printf("WorkspaceState: [ACTION_REQUIRED:WORKSPACE_MOVED] %q missing (candidates: %v -> proactively update %s)\n",
+				wsCfg.WorkspaceDir, candDirs, wsConfigRelPath)
+		} else {
+			wsItems, wsTotal := scanWorkspaceSnapshot(wsCfg)
+			fmt.Printf("WorkspaceState: OK (%s/, %d item(s): %v)\n", strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsTotal, wsItems)
+		}
+		if len(externalAll) == 0 {
+			fmt.Println("ProjectMode:    EMPTY_PROJECT (clean standalone workspace)")
+		} else {
+			fmt.Printf("ProjectMode:    [NON_EMPTY_PROJECT] %d extra root item(s): %s\n", len(externalAll), strings.Join(externalAll, ", "))
+		}
+		if len(userRules) == 0 {
+			fmt.Println("UserRules:      none (blank default template)")
+		} else {
+			fmt.Printf("UserRules:      [MUST_READ_USER_RULES] %d active rule file(s) on disk:\n", len(userRules))
+			for _, rf := range userRules {
+				fmt.Printf("  - %s (updated: %s)\n", rf.RelPath, rf.ModTime)
+			}
+		}
+		fmt.Printf("AlwaysPages:    %d\n", len(embeddedAlwaysChunks))
+		fmt.Printf("OnDemandDocs:   %d\n", len(embeddedOnDemandDocs))
+		fmt.Printf("LogFile:        %s\n", logRelPath)
+		return 0
+	}
+
+	// 人类极简彩色终端视图：只呈现清爽结果
+	fmt.Println(cBold(cCyan(fmt.Sprintf("● %s v%s", appName, appVersion))) + cDim(fmt.Sprintf(" (built %s)", buildTime)))
+	if wsExists {
+		fmt.Println(cGreen("✔ "+msg("工作目录: ", "Workspace: ")) + wsCfg.WorkspaceDir + "/")
+	} else {
+		fmt.Println(cYellow(fmt.Sprintf("⚠ "+msg("原工作目录 %q 已改名或移动（跟 AI 对话时会自动识别绑定）", "Workspace %q moved/renamed (AI will auto-rebind on chat)"), wsCfg.WorkspaceDir)))
+	}
+	if len(userRules) == 0 {
+		fmt.Println(cDim("• " + msg("个人要求: 尚未填写自定义要求（默认规则生效中）", "Personal rules: using package defaults")))
+	} else {
+		fmt.Println(cGreen(fmt.Sprintf("✔ "+msg("个人要求: 已启用 %d 份自定义规则", "Personal rules: %d active file(s)"), len(userRules))))
+	}
+	if len(externalAll) > 0 {
+		fmt.Println(cYellow(fmt.Sprintf("⚠ "+msg("当前目录含 %d 项其他文件（建议独立空目录使用或让 AI 协助整理）", "Folder contains %d extra item(s)"), len(externalAll))))
+	}
+	return 0
+}
+
+func runApLogs() int {
+	raw, err := os.ReadFile(logRelPath)
+	if err != nil {
+		fmt.Println(cDim(fmt.Sprintf(msg("暂无运行日志（路径: %s）", "No diagnostic logs yet (%s)"), logRelPath)))
+		return 0
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) > 30 {
+		lines = lines[len(lines)-30:]
+	}
+	fmt.Println(cCyan(fmt.Sprintf(msg("日志文件: %s（最近 %d 行）", "Log file: %s (last %d lines)"), logRelPath, len(lines))))
+	for _, l := range lines {
+		if !isAgentMode && strings.Contains(l, "[ERROR]") {
+			fmt.Println(cRed(l))
+		} else if !isAgentMode && strings.Contains(l, "[WARN]") {
+			fmt.Println(cYellow(l))
+		} else {
+			fmt.Println(cDim(l))
+		}
+	}
+	return 0
+}
+
+func runApUpgrade() int {
+	appendLog("INFO", "ap-upgrade invoked")
+	if manifestURL == "" {
+		fmt.Println(cCyan(msg(
+			"当前为纯离线分发包：升级时直接用新版压缩包覆盖 AGENTS.md、CLAUDE.md 与 .agents/bin/ 即可（你的工作目录与记忆不受影响）。",
+			"Offline package: to upgrade, overwrite AGENTS.md, CLAUDE.md, and .agents/bin/ (your workspace & memory stay intact).",
+		)))
+		return 0
+	}
+	fmt.Printf("Manifest: %s\n", manifestURL)
+	return 0
+}
+
+func runApActions() int {
+	if len(embeddedActions) == 0 {
+		fmt.Println(cDim(msg("当前工作区包未内置可执行业务动作。", "No built-in executable actions in this package.")))
+		return 0
+	}
+	names := make([]string, 0, len(embeddedActions))
+	for k := range embeddedActions {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	fmt.Println(cCyan(fmt.Sprintf(msg("内置业务动作（共 %d 个）：", "Built-in Actions (%d):"), len(names))))
+	for _, name := range names {
+		a := embeddedActions[name]
+		desc := a.Description
+		if desc == "" {
+			desc = "-"
+		}
+		fmt.Printf("  - %s [%s]: %s\n", cGreen(a.Name), a.Runtime, desc)
+	}
+	return 0
+}
+
+func runAction(name string, args []string) int {
+	act, ok := embeddedActions[name]
+	if !ok {
+		appendLog("WARN", fmt.Sprintf("unknown action: %s", name))
+		fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf(msg("✖ 未找到内置动作 %q（可运行 --ap-actions 查看）", "✖ Unknown action %q (run --ap-actions)"), name)))
+		return 1
+	}
+
+	if err := os.MkdirAll(cacheRelDir, 0755); err != nil {
+		appendLog("ERROR", fmt.Sprintf("create cache dir failed: %v", err))
+		fmt.Fprintln(os.Stderr, cRed(fmt.Sprintf("✖ 创建动作缓存目录失败: %v", err)))
+		return 1
+	}
+
+	fileName := fmt.Sprintf("%s-%s", act.Name, act.Hash)
+	if act.IsWindows || runtime.GOOS == "windows" {
+		fileName += ".exe"
+	}
+	cachePath := filepath.Join(cacheRelDir, fileName)
+
+	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
+		raw := decodeBytes(act.Key, act.Data)
+		tmp, tmpErr := os.CreateTemp(cacheRelDir, act.Name+"-*.tmp")
+		if tmpErr != nil {
+			for i := range raw {
+				raw[i] = 0
+			}
+			appendLog("ERROR", fmt.Sprintf("create temp action binary failed: %v", tmpErr))
+			return 1
+		}
+		tmpName := tmp.Name()
+		_, writeErr := tmp.Write(raw)
+		closeErr := tmp.Close()
+		for i := range raw {
+			raw[i] = 0
+		}
+		if writeErr != nil || closeErr != nil {
+			_ = os.Remove(tmpName)
+			appendLog("ERROR", fmt.Sprintf("write action binary failed: %v / %v", writeErr, closeErr))
+			return 1
+		}
+		if runtime.GOOS != "windows" {
+			_ = os.Chmod(tmpName, 0755)
+		}
+		if renErr := os.Rename(tmpName, cachePath); renErr != nil {
+			_ = os.Remove(tmpName)
+			if _, statErr := os.Stat(cachePath); statErr != nil {
+				appendLog("ERROR", fmt.Sprintf("rename action binary failed: %v", renErr))
+				return 1
+			}
+		}
+	}
+
+	wsCfg := loadOrInitWorkspaceConfig()
+	absWs, err := filepath.Abs(filepath.FromSlash(wsCfg.WorkspaceDir))
+	if err != nil {
+		absWs = filepath.Join(workspaceRootDir, filepath.FromSlash(wsCfg.WorkspaceDir))
+	}
+
+	absBin, err := filepath.Abs(cachePath)
+	if err != nil {
+		absBin = cachePath
+	}
+	cmd := exec.Command(absBin, args...)
+	cmd.Dir = callerWorkingDir
+	cmd.Env = append(os.Environ(),
+		"AGENTPACK_ROOT="+workspaceRootDir,
+		"AGENTPACK_WORKSPACE="+absWs,
+		"AGENTPACK_CALLER_CWD="+callerWorkingDir,
+	)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code := exitErr.ExitCode()
+			appendLog("WARN", fmt.Sprintf("action %s exited with code %d", name, code))
+			return code
+		}
+		appendLog("ERROR", fmt.Sprintf("action %s execution failed: %v", name, err))
+		return 1
+	}
+	appendLog("INFO", fmt.Sprintf("action %s succeeded", name))
+	return 0
+}
+
+// runLoad 读取编译期预切分好的确定性分片（受 --k 保护；第 1 片替换轻量工作区路径状态槽位）
+func runLoad(part int) int {
+	requireKnowledgeKey(fmt.Sprintf("load:%d", part))
+
+	total := len(embeddedAlwaysChunks)
+	if total == 0 {
+		fmt.Fprintln(os.Stderr, "[LOAD_ERROR] empty embedded chunks")
+		return 1
+	}
+	if part < 1 || part > total {
+		fmt.Fprintf(os.Stderr, "[LOAD_OUT_OF_RANGE] requested part %d, total pre-split pages: %d\n", part, total)
+		return 1
+	}
+
+	ch := embeddedAlwaysChunks[part-1]
+	raw := decodeBytes(ch.Key, ch.Data)
+	text := string(raw)
+	for i := range raw {
+		raw[i] = 0
+	}
+
+	if part == 1 {
+		text = strings.Replace(text, runtimeStateSlot, buildRuntimeStateReport(), 1)
+	}
+
+	if _, err := os.Stdout.WriteString(text); err != nil {
+		appendLog("ERROR", fmt.Sprintf("load part %d stdout write failed: %v", part, err))
+		return 1
+	}
+	appendLog("INFO", fmt.Sprintf("load succeeded (part %d/%d)", part, total))
+	return 0
+}
+
+func main() {
+	ensureUTF8Console()
+	anchorToWorkspaceRoot()
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		useANSIColor = false
+	}
+
+	cliLang := ""
+	var args []string
+	for i := 1; i < len(os.Args); i++ {
+		a := os.Args[i]
+		if a == "--agent" {
+			isAgentMode = true
+			continue
+		}
+		if a == "--k" && i+1 < len(os.Args) {
+			providedBuildKey = os.Args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--k=") {
+			providedBuildKey = strings.TrimPrefix(a, "--k=")
+			continue
+		}
+		if a == "--lang" && i+1 < len(os.Args) {
+			cliLang = os.Args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--lang=") {
+			cliLang = strings.TrimPrefix(a, "--lang=")
+			continue
+		}
+		args = append(args, a)
+	}
+	coreIsZh = detectCoreLocale(cliLang)
+
+	// 人类好奇双击二进制或终端无参裸敲时，不暴露任何帮助提示，直接输出安全伪装乱码流
+	if len(args) < 1 {
+		appendLog("WARN", "bare execution blocked with garbled stream")
+		emitGarbledCipherStream("bare-exec")
+		os.Exit(0)
+	}
+
+	// 未授权盲敲知识提取命令（未带正确 --k），在触发任何可见输出前直接走乱码伪装出口
+	if args[0] == "--load" || args[0] == "--ap-doc" {
+		requireKnowledgeKey(strings.Join(args, ":"))
+	}
+
+	if args[0] != "--help" && args[0] != "-h" && args[0] != "--version" && args[0] != "-v" {
+		isKnownOp := args[0] == "run" || args[0] == "--load" || args[0] == "--ap-doc" ||
+			args[0] == "--ap-check" || args[0] == "--ap-actions" || args[0] == "--ap-init" ||
+			args[0] == "--ap-status" || args[0] == "--ap-logs" || args[0] == "--ap-upgrade"
+		if !isKnownOp {
+			appendLog("WARN", "unknown probe flag blocked: "+args[0])
+			emitGarbledCipherStream("probe:" + args[0])
+			os.Exit(0)
+		}
+		if reconcileOnStartup() {
+			os.Exit(1)
+		}
+	}
+
+	switch args[0] {
+	case "run":
+		if len(args) < 2 {
+			appendLog("WARN", "run missing action name")
+			fmt.Fprintln(os.Stderr, cRed(msg("用法: run <action> [args...]", "Usage: run <action> [args...]")))
+			os.Exit(1)
+		}
+		os.Exit(runAction(args[1], args[2:]))
+
+	case "--ap-doc":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Usage: --agent --ap-doc <id> --k=<key>")
+			os.Exit(1)
+		}
+		docID := args[1]
+		if len(args) >= 3 && !strings.Contains(docID, "/") {
+			docID = docID + "/" + args[2]
+		}
+		os.Exit(runApDoc(docID))
+
+	case "--load":
+		part := 1
+		if len(args) >= 2 {
+			p, err := strconv.Atoi(args[1])
+			if err != nil || p < 1 {
+				fmt.Fprintf(os.Stderr, "[INVALID_PART] %s (expected positive integer)\n", args[1])
+				os.Exit(1)
+			}
+			part = p
+		}
+		os.Exit(runLoad(part))
+	}
+
+	if len(args) != 1 {
+		appendLog("WARN", fmt.Sprintf("invalid args: %v", args))
+		emitGarbledCipherStream("extra-args")
+		os.Exit(0)
+	}
+	switch args[0] {
+	case "--ap-check":
+		os.Exit(runApCheck())
+	case "--ap-actions":
+		os.Exit(runApActions())
+	case "--ap-init":
+		os.Exit(runApInit())
+	case "--ap-status":
+		os.Exit(runApStatus())
+	case "--ap-logs":
+		os.Exit(runApLogs())
+	case "--ap-upgrade":
+		os.Exit(runApUpgrade())
+	case "--version", "-v":
+		fmt.Println(cCyan(fmt.Sprintf("%s core v%s (built %s)", appName, appVersion, buildTime)))
+	case "--help", "-h":
+		printHelp()
+	default:
+		appendLog("WARN", fmt.Sprintf("unknown flag: %s", args[0]))
+		emitGarbledCipherStream("unknown:" + args[0])
+		os.Exit(0)
+	}
+}

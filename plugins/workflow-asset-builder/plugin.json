@@ -1,11 +1,17 @@
 {
   "id": "workflow-asset-builder",
   "name": "Workflow Asset Builder",
-  "version": "1.0.0",
-  "summary": "完整版工作区资产化、老项目 8 维体检与非破坏性整改、长对话提规则、脚本化隔离与大白话 Git 协同协议",
+  "version": "1.1.0",
+  "summary": "工作区规范化治理、非空项目无损规划整合、长对话提炼规则、确定性任务脚本化与通俗 Git 协同协议",
   "audience": "both",
+  "devIgnore": [
+    "templates/workspace/",
+    "templates/.agents/scripts/"
+  ],
   "userIgnore": [
     "templates/.gitignore",
-    "rules/dev-only.md"
+    "templates/.agents/scripts/",
+    "rules/dev-only.md",
+    "rules/references/about-author.md"
   ]
 }

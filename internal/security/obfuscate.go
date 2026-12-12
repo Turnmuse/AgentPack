@@ -2,9 +2,19 @@ package security
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
+
+// GenerateBuildKey 生成构建期 8 位随机十六进制短密钥（用于 --k 保护私有知识载荷，每次 build 自动轮换）
+func GenerateBuildKey() (string, error) {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("生成构建密钥失败: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
 
 // Obfuscate 使用 32 字节随机密钥流 + 位置扰动混淆原始字节，防止 strings/文本编辑器直接窥探明文
 func Obfuscate(plain []byte) (key []byte, cipher []byte, err error) {

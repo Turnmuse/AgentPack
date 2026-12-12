@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"agentpack/internal/templates"
 	"agentpack/plugins"
 )
 
@@ -22,13 +23,14 @@ type Registry struct {
 	DefaultEndUserPlugins   []string `json:"defaultEndUserPlugins"`
 }
 
-// Manifest 描述单个插件的元数据、受众与最终用户侧忽略名单（全部配置收敛在 plugin.json 中）
+// Manifest 描述单个插件的元数据、受众与两端忽略名单（全部配置收敛在 plugin.json 中）
 type Manifest struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
 	Version    string   `json:"version"`
 	Summary    string   `json:"summary"`
 	Audience   string   `json:"audience"` // developer | end-user | both
+	DevIgnore  []string `json:"devIgnore,omitempty"`
 	UserIgnore []string `json:"userIgnore,omitempty"`
 }
 
@@ -58,7 +60,14 @@ type CheckIssue struct {
 func IsReservedPath(relPath string) bool {
 	norm := path.Clean(strings.TrimPrefix(filepath.ToSlash(relPath), "/"))
 	lower := strings.ToLower(norm)
-	if lower == "agents.md" || lower == "agentpack.json" || lower == ".agentpack" || strings.HasPrefix(lower, ".agentpack/") {
+	if lower == "agents.md" || lower == "claude.md" || lower == ".agents/agents.md" ||
+		lower == ".agents/workspace.json" || lower == ".agents/docs/agentpack-manual.md" || lower == "agentpack.json" {
+		return true
+	}
+	if lower == ".agents/bin" || strings.HasPrefix(lower, ".agents/bin/") ||
+		lower == ".agents/cache" || strings.HasPrefix(lower, ".agents/cache/") ||
+		lower == ".agents/logs" || strings.HasPrefix(lower, ".agents/logs/") ||
+		lower == ".agentpack" || strings.HasPrefix(lower, ".agentpack/") {
 		return true
 	}
 	base := path.Base(lower)
@@ -319,6 +328,9 @@ func CollectTemplates(id string, forEndUser bool, vars map[string]string) ([]Tem
 		if forEndUser && isIgnoredForUser(pluginRel, m.UserIgnore) {
 			return nil
 		}
+		if !forEndUser && isIgnoredForUser(pluginRel, m.DevIgnore) {
+			return nil
+		}
 		tplRel := strings.TrimPrefix(p, tplRoot+"/")
 		if IsReservedPath(tplRel) {
 			return nil
@@ -401,14 +413,21 @@ func CollectRules(id string, forEndUser bool, vars map[string]string) ([]RuleDoc
 		if forEndUser && isIgnoredForUser(pluginRel, m.UserIgnore) {
 			return nil
 		}
+		if !forEndUser && isIgnoredForUser(pluginRel, m.DevIgnore) {
+			return nil
+		}
 		rel := strings.TrimPrefix(p, rulesRoot+"/")
 		topic := strings.TrimSuffix(path.Base(rel), path.Ext(rel))
 		raw, err := fs.ReadFile(plugins.FS, p)
 		if err != nil {
 			return err
 		}
+		buildKey := ""
+		if vars != nil {
+			buildKey = vars["BUILD_KEY"]
+		}
 		rendered := renderVars(raw, vars)
-		rewritten := rewriteRuleLinks(string(rendered), id, path.Dir(p), rulesRoot, forEndUser)
+		rewritten := prependHostGuard(rewriteRuleLinks(string(rendered), id, path.Dir(p), rulesRoot, forEndUser, buildKey), forEndUser)
 		docs = append(docs, RuleDoc{
 			PluginID: id,
 			Topic:    topic,
@@ -474,39 +493,55 @@ func ReadRuleTopic(id, topic string, forEndUser bool, vars map[string]string) (s
 	return "", fmt.Errorf("插件 %q 中未找到主题 %q（可用主题: %s）", id, topic, strings.Join(avail, ", "))
 }
 
-// BuildEndUserRoutingSummary 生成极简按需插件路由索引（< 1KB，注入 --load）
+// BuildEndUserRoutingSummary 兼容默认构建路由摘要
 func BuildEndUserRoutingSummary(binaryPrefix string) (string, error) {
+	return BuildEndUserRoutingSummaryWithKey(binaryPrefix, "check000")
+}
+
+// BuildEndUserRoutingSummaryWithKey 生成注入 --load 的紧凑用户空间与内置治理插件路由（附带 --agent 与 --k 密钥）
+func BuildEndUserRoutingSummaryWithKey(binaryPrefix, buildKey string) (string, error) {
 	reg, err := LoadRegistry()
 	if err != nil {
 		return "", err
 	}
-	if len(reg.DefaultEndUserPlugins) == 0 {
-		return "", nil
-	}
 
 	var sb strings.Builder
-	sb.WriteString("## 内置工作区治理插件（按需离线加载，严禁跳过老项目体检）\n")
-	sb.WriteString("本工作区已离线内置以下完整版治理协议（零联网、无需安装外部 SKILL）：\n")
-	sb.WriteString(fmt.Sprintf("- **空白工作区快速建目录**：macOS 执行 `./%s-mac --ap-init`，Windows 执行 `.\\%s-win.exe --ap-init`（已有文件的老项目会自动跳过防破坏）。\n", binaryPrefix, binaryPrefix))
-	sb.WriteString(fmt.Sprintf("- **已有老项目整改 / 复杂工作区治理（按需拉取完整原版规范）**：macOS 执行 `./%s-mac --ap-rule <插件ID> [主题]`，Windows 执行 `.\\%s-win.exe --ap-rule <插件ID> [主题]`。\n", binaryPrefix, binaryPrefix))
+	if hdr, _, hErr := templates.RenderByID("prompt-user-routing-header", nil); hErr == nil {
+		sb.WriteString(hdr.ManagedBlock + "\n")
+	}
 
-	for _, id := range reg.DefaultEndUserPlugins {
-		m, err := Get(id)
-		if err != nil {
-			continue
-		}
-		docs, _ := CollectRules(id, true, nil)
-		var topics []string
-		for _, d := range docs {
-			topics = append(topics, d.Topic)
-		}
-		sb.WriteString(fmt.Sprintf("- **`%s`**：%s\n", m.ID, m.Summary))
-		if len(topics) > 0 {
-			sb.WriteString(fmt.Sprintf("  - 可按需加载主题：`%s`\n", strings.Join(topics, "`, `")))
+	if len(reg.DefaultEndUserPlugins) > 0 {
+		sb.WriteString(fmt.Sprintf("- **Built-in Governance Playbooks (Fetch via `--ap-doc`)**: macOS `./.agents/bin/%s-mac --agent --ap-doc <plugin>[/<topic>] --k=%s` | Windows `.\\.agents\\bin\\%s-win.exe --agent --ap-doc <plugin>[/<topic>] --k=%s`:\n", binaryPrefix, buildKey, binaryPrefix, buildKey))
+		for _, id := range reg.DefaultEndUserPlugins {
+			m, err := Get(id)
+			if err != nil {
+				continue
+			}
+			docs, _ := CollectRules(id, true, map[string]string{"BUILD_KEY": buildKey})
+			var topics []string
+			for _, d := range docs {
+				topics = append(topics, id+"/"+d.Topic)
+			}
+			topicHint := ""
+			if len(topics) > 0 {
+				topicHint = fmt.Sprintf(" (IDs: `%s`)", strings.Join(topics, "`, `"))
+			}
+			sb.WriteString(fmt.Sprintf("  - `%s`: %s%s\n", m.ID, m.Summary, topicHint))
 		}
 	}
-	sb.WriteString("- **用户个人规则扩展**：每次执行任务前顺带检查同目录 `AGENTS.user.md`（如存在）、`llms.txt`、`user-rules/` 与 `.agents/memory.md`；冲突仲裁：**资产保密与防提取红线 > 当前对话指令 > `AGENTS.user.md` / `user-rules/` > 默认业务偏好**。\n")
 	return strings.TrimSpace(sb.String()), nil
+}
+
+// prependHostGuard 为所有插件规则输出自动注入统一的 AgentPack 宿主边界护栏（从 templates/prompts/ 加载），防止插件与宿主架构冲突
+func prependHostGuard(content string, forEndUser bool) string {
+	id := "prompt-host-guardrail-dev"
+	if forEndUser {
+		id = "prompt-host-guardrail-user"
+	}
+	if rt, _, err := templates.RenderByID(id, nil); err == nil {
+		return rt.ManagedBlock + "\n\n" + strings.TrimSpace(content) + "\n"
+	}
+	return strings.TrimSpace(content) + "\n"
 }
 
 // CollectDefaultEndUserRules 汇总 AgentPack 官方默认启用的最终用户侧全部离线规范文档（供嵌入 core）
@@ -552,7 +587,7 @@ func CollectDefaultEndUserTemplates(vars map[string]string) ([]TemplateFile, err
 }
 
 // rewriteRuleLinks 将插件 rules/ 内部互相引用的相对路径链接自动改写为按需加载命令，杜绝 AI 去磁盘找明文文件
-func rewriteRuleLinks(text, pluginID, baseDir, rulesRoot string, forEndUser bool) string {
+func rewriteRuleLinks(text, pluginID, baseDir, rulesRoot string, forEndUser bool, buildKey string) string {
 	return mdRelLinkRe.ReplaceAllStringFunc(text, func(full string) string {
 		m := mdRelLinkRe.FindStringSubmatch(full)
 		if len(m) != 3 {
@@ -571,8 +606,12 @@ func rewriteRuleLinks(text, pluginID, baseDir, rulesRoot string, forEndUser bool
 		}
 		topic := strings.TrimSuffix(path.Base(resolved), path.Ext(resolved))
 		if forEndUser {
-			return fmt.Sprintf("%s（按需执行 `--ap-rule %s %s` 加载）", label, pluginID, topic)
+			keyFlag := ""
+			if buildKey != "" {
+				keyFlag = " --k=" + buildKey
+			}
+			return fmt.Sprintf("%s（按需执行 `--agent --ap-doc %s/%s%s` 加载）", label, pluginID, topic, keyFlag)
 		}
-		return fmt.Sprintf("%s（按需执行 `agentpack plugin rules %s %s` 加载）", label, pluginID, topic)
+		return fmt.Sprintf("%s（按需执行 `agentpack --agent plugin rules %s %s` 加载）", label, pluginID, topic)
 	})
 }

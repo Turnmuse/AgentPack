@@ -1,0 +1,26 @@
+[
+  {
+    "rel": "agentpack.json",
+    "line": "agentpack.json｜工作区打包与动作工程配置｜修改包版本、多语言动作或单片阈值时读"
+  },
+  {
+    "rel": "source/README.md",
+    "line": "source/README.md｜面向开发者的业务源目录组织指南（不打包）｜了解 source 目录写法时读"
+  },
+  {
+    "rel": "source/AGENTS.md",
+    "line": "source/AGENTS.md｜待打包的核心业务总纲（注入最终用户 AI 顶部）｜编写或调整核心业务流程时必读"
+  },
+  {
+    "rel": "source/rules/core-rules.example.md",
+    "line": "source/rules/core-rules.example.md｜示例核心业务规范（可改名或删除）｜编写业务硬性规则时读"
+  },
+  {
+    "rel": "source/templates/output.example.md",
+    "line": "source/templates/output.example.md｜示例标准产出模板（可改名或删除）｜设计业务交付物格式时读"
+  },
+  {
+    "rel": "source/references/glossary.example.md",
+    "line": "source/references/glossary.example.md｜示例业务术语表（可改名或删除）｜维护领域专有词汇时读"
+  }
+]

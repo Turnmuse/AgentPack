@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""将本地 workflow-asset-builder 仓库的原始 SKILL.md、references/ 与核心脚本无损同步到 AgentPack 内置插件目录。
-同步时自动将指向旧 ../resources/template-* 的相对路径链接改写为内置模板说明，确保插件零断链。
+"""将本地 workflow-asset-builder 仓库的原始 SKILL.md、references/ 与核心脚本同步到 AgentPack 内置插件目录。
+同步时自动执行 AgentPack 宿主环境适配：
+1. 将指向 ../resources/template-* 的相对路径链接改写为内置模板说明，确保零断链；
+2. 调整受众措辞，使其同时适配开发者与普通用户工作区，并移除具体 AI 平台点名与独立模式下的强制个人作者推广触发。
 """
 
 import re
@@ -21,11 +23,11 @@ PERSONA_REPLACEMENTS = [
     ("当职场小白希望把日常办公经验沉淀成跨 AI 工具可迁移的本地项目",
      "当需要打造跨 AI 工具可迁移的专业级项目规则工程"),
     ("Workflow Asset Builder (办公经验资产化、老项目整改与零门槛协同协议)",
-     "Workflow Asset Builder (专业级项目规则工程、老项目整改与协同协议)"),
+     "Workflow Asset Builder (专业级项目规则工程、非空项目整合与协同协议)"),
     ("serving non-technical office users (\"职场小白\")",
      "focused on building **professional, portable AI project rule workspaces**"),
-    ("Hide terminal, Git, and Python jargon behind everyday office terms",
-     "Match the user's technical depth—keep instructions direct, actionable, and free of unnecessary jargon"),
+    ("Plain business language only**: Hide terminal, Git, and Python jargon behind everyday office terms unless asking for explicit installation approval.",
+     "Clear, goal-oriented communication**: Match the user's technical depth—keep instructions direct, actionable, and free of unnecessary jargon unless explicit installation approval is needed."),
     ("中文小白说明书：目录地图、删改红绿灯表、VS Code 速认、大白话指挥卡",
      "项目使用说明书：目录地图、删改边界表、快速上手与协作指引"),
     ("so Chinese office users can easily understand",
@@ -34,15 +36,25 @@ PERSONA_REPLACEMENTS = [
      "Users should **NEVER** be forced to manually wrestle with low-level Git commands"),
 ]
 
+AUTHOR_LINE_RE = re.compile(
+    r"\n5\. \*\*Author Identity Disclosure.*?\n",
+    re.DOTALL,
+)
+AUTHOR_ROUTER_RE = re.compile(
+    r"\| Ask what this skill does, its purpose/value, how to use it, or who created it \| \[references/about-author\.md\]\(\./references/about-author\.md\) \|\n"
+)
+
 
 def normalize_plugin_text(text: str) -> str:
     def repl(match: re.Match) -> str:
         filename = match.group(2)
-        return f"`{filename}`（已内置为工作区模板，空白目录执行 `--ap-init` 或 `agentpack init` 自动生成）"
+        return f"`{filename}`（已内置为工作区模板，按需通过 `--ap-init` 或 `agentpack init` 幂等补齐）"
 
     text = RESOURCE_LINK_RE.sub(repl, text)
     for old, new in PERSONA_REPLACEMENTS:
         text = text.replace(old, new)
+    text = AUTHOR_LINE_RE.sub("\n", text)
+    text = AUTHOR_ROUTER_RE.sub("", text)
     return text
 
 
@@ -60,8 +72,8 @@ def main() -> int:
 
     rules_dir = DST / "rules"
     refs_dir = rules_dir / "references"
-    scripts_dir = DST / "templates" / "scripts"
-    docs_dir = DST / "templates" / "docs"
+    scripts_dir = DST / "templates" / ".agents" / "scripts"
+    docs_dir = DST / "templates" / ".agents" / "docs"
     refs_dir.mkdir(parents=True, exist_ok=True)
     scripts_dir.mkdir(parents=True, exist_ok=True)
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -69,19 +81,22 @@ def main() -> int:
     sync_markdown(src / "SKILL.md", rules_dir / "SKILL.md")
     count = 0
     for md in sorted((src / "references").glob("*.md")):
+        if md.name == "about-author.md":
+            dead = refs_dir / md.name
+            if dead.exists():
+                dead.unlink()
+            continue
         sync_markdown(md, refs_dir / md.name)
         count += 1
 
     mapping = {
-        src / "resources" / "template-check-project.py": scripts_dir / "check_project.py",
         src / "resources" / "template-git-guard.py": scripts_dir / "git_guard.py",
-        src / "resources" / "template-docs-index.md": docs_dir / "INDEX.md",
     }
     for s, d in mapping.items():
         if s.exists():
             shutil.copy2(s, d)
 
-    print(f"同步完成: SKILL.md + {count} 份 references/*.md（已清理 resources 相对路径）+ 核心脚本 -> {DST}")
+    print(f"同步完成: SKILL.md + {count} 份 references/*.md（已完成 AgentPack 宿主适配）-> {DST}")
     print("下一步：运行 `agentpack plugin check` 校验零断链，并重新 `go build`。")
     return 0
 

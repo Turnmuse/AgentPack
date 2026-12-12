@@ -1,4 +1,6 @@
 release/
 *.zip
+.agents/logs/
+.agents/cache/
 .agentpack/
 .DS_Store

@@ -5,8 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"agentpack/internal/config"
@@ -34,8 +36,10 @@ func (r *Report) HasErrors() bool {
 }
 
 var (
-	refPathRe    = regexp.MustCompile(`(?:rules|templates|references)/[A-Za-z0-9._-]+\.md`)
-	actionNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	mdLinkCheckRe  = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
+	inlineRefRe    = regexp.MustCompile("`([A-Za-z0-9._\\-/\u4e00-\u9fa5]+/[A-Za-z0-9._\\-/\u4e00-\u9fa5]+\\.(?:md|txt|json|yaml|yml|csv|xml))`")
+	codeFenceStrip = regexp.MustCompile("(?s)```.*?```")
+	actionNameRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 	secretPatterns = []struct {
 		name string
 		re   *regexp.Regexp
@@ -49,81 +53,155 @@ var (
 	absHomePathRe = regexp.MustCompile(`(?:/Users/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+\\)`)
 )
 
-// Run 对工作区执行全面体检：配置、体积红线、相对路径断链、敏感密钥与本机路径扫描
+// Run 对工作区执行打包前全量业务体检：编译期确定性分片评估、on_demand 富摘要强制契约、孤儿数据检测、断链、敏感密钥、动作与防套壳扫描
 func Run(projectDir string) (*Report, error) {
 	cfg, err := config.Load(projectDir)
 	if err != nil {
 		return nil, err
 	}
 
-	_, stats, err := payload.Collect(projectDir, cfg)
+	bundle, err := payload.Compile(projectDir, cfg, payload.PlaceholderKey)
 	if err != nil {
 		return nil, err
 	}
 
-	report := &Report{Stats: stats}
-
-	// 1. 载荷自动分片评估（不强行限制总大小；仅在分片超过 5 片影响首轮启动速度时告警）
-	if cfg.CoreCLI.MaxBytes > 0 && stats.PayloadBytes > cfg.CoreCLI.MaxBytes {
-		estParts := (stats.PayloadBytes + cfg.CoreCLI.MaxBytes - 1) / cfg.CoreCLI.MaxBytes
-		if estParts > 5 {
-			report.Issues = append(report.Issues, Issue{
-				Level:   "WARN",
-				File:    "agentpack.json",
-				Message: fmt.Sprintf("全量载荷 %d 字节将自动分为约 %d 片加载（单片上限 %d 字节），分片超过 5 片可能拖慢首轮响应，建议将低频长文档拆为按需规范", stats.PayloadBytes, estParts, cfg.CoreCLI.MaxBytes),
-			})
-		}
+	report := &Report{
+		Stats: bundle.Stats,
 	}
-	if stats.TotalDocs == 0 {
+
+	// 1. 编译期确定性分片健康度检查（行业常态 1 页，复杂包 2~3 页，超过 5 页提醒将参考资料拆为 on_demand）
+	if bundle.Stats.ChunkCount > 5 {
+		report.Issues = append(report.Issues, Issue{
+			Level:   "WARN",
+			File:    "agentpack.json",
+			Message: fmt.Sprintf("常驻（always）核心规则共 %d 字符，编译预切分为 %d 页（单页上限 %d 字符）；超过 5 页可能稀释 AI 注意力，建议将非核心长文档标为 `load: on_demand` 按需拉取", bundle.Stats.PayloadChars, bundle.Stats.ChunkCount, cfg.CoreCLI.MaxChars),
+		})
+	}
+	if bundle.Stats.TotalDocs == 0 {
 		report.Issues = append(report.Issues, Issue{
 			Level:   "ERROR",
 			File:    cfg.SourceDir,
-			Message: "source 目录下未找到任何可打包的 Markdown 文档",
+			Message: "source 目录下未找到任何可打包的业务文档（支持 .md / .txt / .json / .yaml / .csv / .xml）",
 		})
 	}
 
-	// 构建已存在的虚拟路径集合
-	docSet := make(map[string]bool, len(stats.DocPaths))
-	for _, p := range stats.DocPaths {
+	// 2. 分层元数据契约检查（精准按层卡门禁）：
+	var sortedRels []string
+	for rel := range bundle.DocsMeta {
+		sortedRels = append(sortedRels, rel)
+	}
+	sort.Strings(sortedRels)
+
+	for _, rel := range sortedRels {
+		meta := bundle.DocsMeta[rel]
+		srcFile := filepath.Join(cfg.SourceDir, filepath.FromSlash(rel))
+
+		if meta.ExplicitLoad != "" &&
+			meta.ExplicitLoad != payload.LoadAlways && meta.ExplicitLoad != "true" && meta.ExplicitLoad != "eager" &&
+			meta.ExplicitLoad != payload.LoadOnDemand && meta.ExplicitLoad != "on-demand" && meta.ExplicitLoad != "lazy" {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    srcFile,
+				Message: fmt.Sprintf("frontmatter 中 `load: %s` 值非法，仅支持 `always`（首轮常驻）或 `on_demand`（按需拉取）", meta.ExplicitLoad),
+			})
+		}
+
+		if meta.LoadMode == payload.LoadOnDemand {
+			if meta.IsMarkdown {
+				var missing []string
+				if !isValidMeaningfulField(meta.Summary) {
+					missing = append(missing, "summary（一句话用途作用）")
+				}
+				if !isValidMeaningfulField(meta.When) {
+					missing = append(missing, "when（什么场景下必须读取的触发条件）")
+				}
+				if len(missing) > 0 {
+					report.Issues = append(report.Issues, Issue{
+						Level:   "ERROR",
+						File:    srcFile,
+						Message: fmt.Sprintf("按需加载（on_demand）文档缺少有效 frontmatter 字段：%s；请补齐清晰描述以生成按需拉取索引，或在 frontmatter 中添加 `load: always` 设为首轮常驻", strings.Join(missing, "、")),
+					})
+				}
+			} else if len(meta.ReferencedBy) == 0 {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "WARN",
+					File:    srcFile,
+					Message: "非 Markdown 按需数据文件未被任何规则文档引用，AI 可能不知道何时拉取该孤儿文件（建议在规则中通过路径点名引用它）",
+				})
+			}
+		}
+	}
+
+	// 构建已存在的虚拟路径集合与顶层自定义目录集合（用于校验自定义目录行内路径断链）
+	docSet := make(map[string]bool, len(bundle.Stats.DocPaths))
+	topDirs := map[string]bool{"rules": true, "templates": true, "references": true}
+	for _, p := range bundle.Stats.DocPaths {
 		docSet[p] = true
+		if slashIdx := strings.Index(p, "/"); slashIdx > 0 {
+			topDirs[p[:slashIdx]] = true
+		}
 	}
 
 	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
-	_ = filepath.WalkDir(sourceRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = filepath.WalkDir(sourceRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return nil
 		}
-		rel, _ := filepath.Rel(sourceRoot, path)
+		rel, _ := filepath.Rel(sourceRoot, fullPath)
+		relSlash := filepath.ToSlash(rel)
 		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if ext != ".md" && ext != ".txt" && ext != ".json" && ext != ".html" && ext != ".js" && ext != ".ts" && ext != ".py" {
+		if ext != ".md" && ext != ".txt" && ext != ".json" && ext != ".yaml" && ext != ".yml" &&
+			ext != ".csv" && ext != ".xml" && ext != ".html" && ext != ".js" && ext != ".ts" && ext != ".py" && ext != ".go" {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(fullPath)
 		if err != nil {
 			return nil
 		}
 		text := string(raw)
 
-		// 2. 断链检查（仅针对 Markdown）
-		if ext == ".md" {
-			matches := refPathRe.FindAllString(text, -1)
+		// 3. 多级相对路径断链检查（针对会被打包进 payload 的 Markdown 文档）
+		if ext == ".md" && payload.IsPackableSourceRel(relSlash, cfg, projectDir) {
+			cleaned := codeFenceStrip.ReplaceAllString(text, "")
 			seen := map[string]bool{}
-			for _, m := range matches {
-				if seen[m] {
+
+			for _, m := range mdLinkCheckRe.FindAllStringSubmatch(cleaned, -1) {
+				target := strings.TrimSpace(m[1])
+				if isExternalOrRuntimeTarget(target) || seen[target] {
 					continue
 				}
-				seen[m] = true
-				if !docSet[m] {
+				seen[target] = true
+				if _, ok := payload.ResolveSourceRef(target, relSlash, docSet); !ok {
 					report.Issues = append(report.Issues, Issue{
 						Level:   "ERROR",
 						File:    filepath.Join(cfg.SourceDir, rel),
-						Message: fmt.Sprintf("引用了不存在的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", m),
+						Message: fmt.Sprintf("引用了不存在或未纳入打包的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
+					})
+				}
+			}
+
+			for _, m := range inlineRefRe.FindAllStringSubmatch(cleaned, -1) {
+				target := strings.TrimSpace(m[1])
+				if seen[target] || strings.Contains(target, "*") || strings.Contains(target, "<") || isExternalOrRuntimeTarget(target) {
+					continue
+				}
+				cleanT := strings.TrimPrefix(target, "./")
+				firstSeg := strings.SplitN(cleanT, "/", 2)[0]
+				if !topDirs[firstSeg] {
+					continue
+				}
+				seen[target] = true
+				if _, ok := payload.ResolveSourceRef(target, relSlash, docSet); !ok {
+					report.Issues = append(report.Issues, Issue{
+						Level:   "ERROR",
+						File:    filepath.Join(cfg.SourceDir, rel),
+						Message: fmt.Sprintf("引用了不存在的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
 					})
 				}
 			}
 		}
 
-		// 3. 敏感密钥与本机绝对路径扫描
+		// 4. 敏感密钥与本机绝对路径扫描
 		if cfg.Security.ScanSecrets {
 			for _, sp := range secretPatterns {
 				if sp.re.MatchString(text) {
@@ -145,13 +223,13 @@ func Run(projectDir string) (*Report, error) {
 		return nil
 	})
 
-	// 4. 多语言业务动作体检（actions）
+	// 5. 多语言业务动作体检（actions）
 	checkActions(projectDir, cfg, report)
 
-	// 5. 禁止嵌套套壳打包检测（防对其他开发者的已编译 AgentPack CLI 进行二次打包）
+	// 6. 禁止嵌套套壳打包检测
 	detectNestedAgentPack(projectDir, cfg, report)
 
-	// 6. Studio Web 目录检查
+	// 7. Studio Web 目录检查
 	if cfg.StudioCLI.Enabled {
 		webDir := filepath.Join(sourceRoot, cfg.StudioCLI.WebDir)
 		indexPath := filepath.Join(webDir, "index.html")
@@ -159,7 +237,7 @@ func Run(projectDir string) (*Report, error) {
 			report.Issues = append(report.Issues, Issue{
 				Level:   "WARN",
 				File:    filepath.Join(cfg.SourceDir, cfg.StudioCLI.WebDir),
-				Message: "已启用 studioCli，但未找到 index.html，构建时将自动跳过 studio CLI 编译",
+				Message: "已启用 studioCli，但未找到 index.html（studio 本地预览将在后续版本接入构建）",
 			})
 		}
 	}
@@ -167,7 +245,36 @@ func Run(projectDir string) (*Report, error) {
 	return report, nil
 }
 
-// checkActions 校验 agentpack.json 中声明的多语言业务动作（名称、runtime、入口路径与本机打包工具链）
+func isValidMeaningfulField(s string) bool {
+	v := strings.TrimSpace(s)
+	if len([]rune(v)) < 3 {
+		return false
+	}
+	lower := strings.ToLower(v)
+	if lower == ">-" || lower == "|-" || lower == "todo" || lower == "tbd" || lower == "none" || v == "..." || v == "---" {
+		return false
+	}
+	return true
+}
+
+func isExternalOrRuntimeTarget(target string) bool {
+	if target == "" || strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
+		strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
+		return true
+	}
+	noAnchor := strings.SplitN(target, "#", 2)[0]
+	norm := path.Clean(strings.TrimPrefix(filepath.ToSlash(noAnchor), "./"))
+	if norm == "" || norm == "." {
+		return true
+	}
+	if norm == "workspace" || strings.HasPrefix(norm, "workspace/") ||
+		norm == ".agents" || strings.HasPrefix(norm, ".agents/") ||
+		strings.EqualFold(norm, "AGENTS.user.md") || strings.EqualFold(norm, "source/README.md") {
+		return true
+	}
+	return false
+}
+
 func checkActions(projectDir string, cfg *config.Config, report *Report) {
 	seen := make(map[string]bool, len(cfg.Actions))
 	home, _ := os.UserHomeDir()
@@ -272,9 +379,13 @@ func hasExecutable(name string, fallbacks ...string) bool {
 	return false
 }
 
-// detectNestedAgentPack 检测当前目录或 source/ 中是否已包含其他开发者的 AgentPack 编译产物（禁止无限套壳打包）
 func detectNestedAgentPack(projectDir string, cfg *config.Config, report *Report) {
-	checkDirs := []string{projectDir, filepath.Join(projectDir, cfg.SourceDir)}
+	checkDirs := []string{
+		projectDir,
+		filepath.Join(projectDir, ".agents", "bin"),
+		filepath.Join(projectDir, cfg.SourceDir),
+		filepath.Join(projectDir, cfg.SourceDir, ".agents", "bin"),
+	}
 	for _, dir := range checkDirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -296,7 +407,6 @@ func detectNestedAgentPack(projectDir string, cfg *config.Config, report *Report
 		}
 	}
 
-	// 检查 source/AGENTS.md 是否误放了另一个 AgentPack 的明文调度外壳
 	sourceAgents := filepath.Join(projectDir, cfg.SourceDir, "AGENTS.md")
 	if raw, err := os.ReadFile(sourceAgents); err == nil {
 		txt := string(raw)
