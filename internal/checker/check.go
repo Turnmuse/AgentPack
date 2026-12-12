@@ -60,7 +60,7 @@ func Run(projectDir string) (*Report, error) {
 		return nil, err
 	}
 
-	publicAssets, pubErr := config.LoadPublicAssets(projectDir)
+	publicAssets, pubErr := config.ResolvePublicAssets(projectDir, cfg.SourceDir)
 	if pubErr != nil {
 		return &Report{
 			Issues: []Issue{{
@@ -184,7 +184,7 @@ func Run(projectDir string) (*Report, error) {
 				}
 				seen[target] = true
 				_, okDoc := payload.ResolveSourceRef(target, relSlash, docSet)
-				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, sourceRoot, publicAssets)
+				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, projectDir, cfg.SourceDir, publicAssets)
 				if !okDoc && !okPub {
 					report.Issues = append(report.Issues, Issue{
 						Level:   "ERROR",
@@ -201,7 +201,7 @@ func Run(projectDir string) (*Report, error) {
 				}
 				cleanT := strings.TrimPrefix(target, "./")
 				firstSeg := strings.SplitN(cleanT, "/", 2)[0]
-				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, sourceRoot, publicAssets)
+				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, projectDir, cfg.SourceDir, publicAssets)
 				if okPub {
 					seen[target] = true
 					continue
@@ -398,12 +398,11 @@ func hasExecutable(name string, fallbacks ...string) bool {
 	return false
 }
 
-func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.PublicAssetEntry, report *Report) {
-	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
+func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.ResolvedPublicAsset, report *Report) {
 	seenTo := map[string]bool{}
 	for idx, e := range entries {
 		loc := fmt.Sprintf("%s#%d", config.DefaultPublicAssetsFile, idx+1)
-		if e.From == "" {
+		if e.Raw == "" {
 			report.Issues = append(report.Issues, Issue{
 				Level:   "ERROR",
 				File:    loc,
@@ -411,11 +410,19 @@ func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.P
 			})
 			continue
 		}
-		if strings.HasPrefix(e.From, "..") || strings.Contains(e.From, "/../") || strings.HasPrefix(e.To, "..") || strings.Contains(e.To, "/../") {
+		if strings.HasPrefix(e.Raw, "..") || strings.Contains(e.Raw, "/../") || strings.HasPrefix(e.To, "..") || strings.Contains(e.To, "/../") {
 			report.Issues = append(report.Issues, Issue{
 				Level:   "ERROR",
 				File:    loc,
-				Message: fmt.Sprintf("明文资产路径非法（禁止跨目录遍历）: %q", e.From),
+				Message: fmt.Sprintf("明文资产路径非法（禁止跨目录遍历）: %q", e.Raw),
+			})
+			continue
+		}
+		if e.Ambiguous {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("明文资产 %q 在项目根目录与 %s/ 内同时存在同名文件/目录，请修改其中一个名称以消除冲突", e.Raw, cfg.SourceDir),
 			})
 			continue
 		}
@@ -431,17 +438,16 @@ func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.P
 			report.Issues = append(report.Issues, Issue{
 				Level:   "ERROR",
 				File:    loc,
-				Message: fmt.Sprintf("明文资产路径 %q 重复配置", e.To),
+				Message: fmt.Sprintf("明文资产输出到用户根目录的路径 %q 存在重名冲突（请确保 source 内外映射后的名称互不重复）", e.To),
 			})
 		}
 		seenTo[toKey] = true
 
-		srcPath := filepath.Join(sourceRoot, filepath.FromSlash(e.From))
-		if _, err := os.Stat(srcPath); err != nil {
+		if e.Missing {
 			report.Issues = append(report.Issues, Issue{
 				Level:   "ERROR",
-				File:    filepath.Join(cfg.SourceDir, filepath.FromSlash(e.From)),
-				Message: fmt.Sprintf("%s 指定的明文源文件/目录不存在: %s", config.DefaultPublicAssetsFile, e.From),
+				File:    e.DiskRel,
+				Message: fmt.Sprintf("%s 指定的明文源文件/目录不存在: %s（支持项目根目录相对路径或 %s/ 内路径）", config.DefaultPublicAssetsFile, e.Raw, cfg.SourceDir),
 			})
 		}
 	}

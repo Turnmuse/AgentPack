@@ -11,11 +11,23 @@ import (
 
 const DefaultPublicAssetsFile = "public-assets"
 
-// PublicAssetEntry 定义单条需要从 source/ 原样明文输出到最终用户根目录（与 workspace/ 同级）的资产路径
+// PublicAssetEntry 定义 public-assets 清单中的原始行条目
 type PublicAssetEntry struct {
-	From     string
-	To       string
+	Raw      string
 	Writable bool
+}
+
+// ResolvedPublicAsset 定义解析后的明文资产映射（支持位于 source/ 内部或项目根目录外部，最终均输出到用户根目录与 .agents/ 同级）
+type ResolvedPublicAsset struct {
+	Raw       string // 清单原始规范化路径
+	FromAbs   string // 磁盘真实源绝对路径
+	DiskRel   string // 相对项目根目录的磁盘路径（如 "工程" 或 "source/工程"）
+	InSource  bool   // 是否位于 sourceDir 内部
+	SourceRel string // 若 InSource=true，为相对 sourceDir 的路径（如 "工程"）
+	To        string // 最终用户根目录的目标路径（与 .agents/、workspace/ 同级）
+	Writable  bool
+	Ambiguous bool // 未显式带 source/ 前缀时，项目根目录与 source/ 内同时存在同名路径
+	Missing   bool // 磁盘上未找到对应源文件或目录
 }
 
 // NormalizePublicAssetPath 规范化相对路径（统一斜杠、去首尾斜杠）
@@ -53,12 +65,84 @@ func LoadPublicAssets(projectDir string) ([]PublicAssetEntry, error) {
 		if line == "" {
 			continue
 		}
-		norm := NormalizePublicAssetPath(line)
 		out = append(out, PublicAssetEntry{
-			From:     norm,
-			To:       norm,
+			Raw:      NormalizePublicAssetPath(line),
 			Writable: false,
 		})
+	}
+	return out, nil
+}
+
+// ResolvePublicAssets 将 public-assets 清单条目解析为具体磁盘源路径与最终用户根目录目标路径
+// 支持写 "工程/"（自动识别项目根目录或 source/ 内，两者同时存在则标记 Ambiguous 报错）或显式写 "source/工程"
+func ResolvePublicAssets(projectDir, sourceDir string) ([]ResolvedPublicAsset, error) {
+	entries, err := LoadPublicAssets(projectDir)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	srcPrefix := NormalizePublicAssetPath(sourceDir)
+	if srcPrefix == "" {
+		srcPrefix = "source"
+	}
+	sourceRoot := filepath.Join(projectDir, filepath.FromSlash(srcPrefix))
+
+	out := make([]ResolvedPublicAsset, 0, len(entries))
+	for _, e := range entries {
+		norm := e.Raw
+		res := ResolvedPublicAsset{
+			Raw:      norm,
+			Writable: e.Writable,
+		}
+		if norm == "" {
+			res.Missing = true
+			out = append(out, res)
+			continue
+		}
+
+		// 情况 1：显式以 "<sourceDir>/" 开头（如 "source/工程"）
+		if strings.HasPrefix(norm, srcPrefix+"/") {
+			sub := strings.TrimPrefix(norm, srcPrefix+"/")
+			res.InSource = true
+			res.SourceRel = sub
+			res.DiskRel = norm
+			res.To = sub
+			res.FromAbs = filepath.Join(sourceRoot, filepath.FromSlash(sub))
+			if _, statErr := os.Stat(res.FromAbs); statErr != nil {
+				res.Missing = true
+			}
+			out = append(out, res)
+			continue
+		}
+
+		// 情况 2：未带 source/ 前缀（如 "工程"）——同时检查项目根目录与 source/ 内部
+		rootAbs := filepath.Join(projectDir, filepath.FromSlash(norm))
+		inSrcAbs := filepath.Join(sourceRoot, filepath.FromSlash(norm))
+		_, rootErr := os.Stat(rootAbs)
+		_, inSrcErr := os.Stat(inSrcAbs)
+		rootExists := rootErr == nil
+		inSrcExists := inSrcErr == nil
+
+		res.To = norm
+		switch {
+		case rootExists && inSrcExists:
+			res.Ambiguous = true
+			res.DiskRel = norm
+			res.FromAbs = rootAbs
+		case rootExists:
+			res.InSource = false
+			res.DiskRel = norm
+			res.FromAbs = rootAbs
+		case inSrcExists:
+			res.InSource = true
+			res.SourceRel = norm
+			res.DiskRel = srcPrefix + "/" + norm
+			res.FromAbs = inSrcAbs
+		default:
+			res.Missing = true
+			res.DiskRel = norm
+			res.FromAbs = rootAbs
+		}
+		out = append(out, res)
 	}
 	return out, nil
 }
@@ -87,7 +171,7 @@ func IsReservedPublicTarget(to string) bool {
 }
 
 // PublicAssetTopRoots 提取所有明文输出目标的顶层目录/文件名（供 core 运行时白名单防非空项目误报）
-func PublicAssetTopRoots(entries []PublicAssetEntry) []string {
+func PublicAssetTopRoots(entries []ResolvedPublicAsset) []string {
 	seen := map[string]bool{}
 	var roots []string
 	for _, e := range entries {

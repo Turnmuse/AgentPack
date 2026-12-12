@@ -33,6 +33,6 @@ updated: {{DATETIME}}          # 精确到分钟（YYYY-MM-DD HH:MM）
 
 ## 3. 明文输出到最终用户根目录（`public-assets`）
 
-如果某些素材、示例文件或业务目录需要**不加密、直接以明文放在最终用户根目录（与 `workspace/` 同级）**，请在根目录的 `public-assets` 中按行添加相对 `source/` 的路径（写法与 `.gitignore` 相同，每行一个路径，`#` 开头为注释，如 `samples`、`assets/brand-guide.pdf`）：
-- 命中项会自动从加密二进制中排除（支持 `.xlsx` / `.pdf` / 图片等任意文件），打包时原样复制到 `release/` 与 `.zip` 根目录；
-- 规则中对它们的相对引用会自动改写为最终用户根目录路径，不报断链。
+如果某些素材、示例文件或业务目录需要**不加密、直接以明文放在最终用户根目录（与 `.agents/`、`workspace/` 同级）**，请在根目录的 `public-assets` 中按行添加路径（写法与 `.gitignore` 相同，每行一个路径，`#` 开头为注释）：
+- **同时支持 `source/` 外部（项目根目录，如 `工程/`）与 `source/` 内部（如 `source/samples` 或 `samples`）**；若清单中涉及的 `source/` 内外存在同名冲突，`agentpack check` 会报错提示改名；
+- 命中项会自动从加密二进制中排除（支持 `.xlsx` / `.pdf` / 图片等任意文件），打包时原样复制到 `build/<name>-v<version>/` 与 `.zip` 根目录，且规则中的引用会自动改写不报断链。

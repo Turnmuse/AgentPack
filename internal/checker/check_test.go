@@ -97,4 +97,39 @@ func TestPublicAssetsValidationAndLinkPass(t *testing.T) {
 	if !rep2.HasErrors() {
 		t.Fatalf("expected ERROR when public-assets targets reserved path workspace/samples")
 	}
+
+	// 支持 source/ 外部路径与 source/ 内部显式路径并存（不同名 -> 通过）
+	write("工程/demo.xlsx", "outside-xlsx")
+	write("source/AGENTS.md", "# 总纲\n1. 查看 [外部工程](../工程/demo.xlsx) 与 [内部样本](samples/demo.xlsx)。")
+	write("public-assets", "工程/\nsource/samples\n")
+	rep3, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run mixed outside+inside public-assets failed: %v", err)
+	}
+	if rep3.HasErrors() {
+		t.Errorf("expected zero errors for distinct outside + inside public-assets, got: %+v", rep3.Issues)
+	}
+
+	// source/ 内外出现同名目录且在 public-assets 中引用 -> 应报错
+	write("source/工程/dup.txt", "inside-dup")
+	write("public-assets", "工程/\n")
+	rep4, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run ambiguous public-assets failed: %v", err)
+	}
+	if !rep4.HasErrors() {
+		t.Fatalf("expected ERROR when both 工程/ and source/工程/ exist and 工程/ is listed in public-assets")
+	}
+
+	// 若未列入 public-assets，则 source/ 内外同名不报错
+	write("source/AGENTS.md", "# 总纲\n1. 正常规范。")
+	write("source/工程/dup.txt", "normal-data")
+	write("public-assets", "")
+	rep5, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run unlisted same-name dir failed: %v", err)
+	}
+	if rep5.HasErrors() {
+		t.Errorf("expected zero errors when same-name dir is NOT listed in public-assets, got: %+v", rep5.Issues)
+	}
 }

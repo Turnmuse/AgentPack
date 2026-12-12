@@ -2,7 +2,7 @@
 title: AgentPack 使用与 API 参考手册（实时同步）
 applies_to: ["CLI 命令变更", "配置项变更", "插件规范变更", "核心 API 维护", "开发者与用户使用手册"]
 priority: must
-updated: 2026-12-13 00:22
+updated: 2026-12-13 00:46
 ---
 
 # AgentPack 使用与 API 参考手册
@@ -51,7 +51,7 @@ updated: 2026-12-13 00:22
   "description": "工作区说明",
   "locale": "auto",
   "sourceDir": "source",
-  "releaseDir": "release",
+  "releaseDir": "build",
   "loading": {
     "always": ["rules"],
     "onDemand": ["templates", "references"]
@@ -96,7 +96,7 @@ updated: 2026-12-13 00:22
   - **单文档显式覆盖与门禁**：任意 Markdown 可在 frontmatter 声明 `load: always | on_demand` 覆盖目录配置；最终归为 `on_demand` 的 Markdown 必填 `summary` 与 `when` 字段，否则 `check` 阻断打包。
 - **`coreCli.maxChars`**：编译期预切分的单页字符上限（按 Unicode 字符计，默认 `11000` 字符/页，第 1 页预留 `500` 字符给运行时工作区路径指针，绝不通过 `--load` 返回用户磁盘文件内容）。
 - **`actions[]`**：支持 Go / TS-JS（Bun）/ Python（PyInstaller / Nuitka）编译内嵌；运行时自动向子进程注入 `AGENTPACK_ROOT`、`AGENTPACK_WORKSPACE` 与 `AGENTPACK_CALLER_CWD` 环境变量。
-- **独立明文根资产清单（`public-assets`）**：与 `agentpack.json` 同级，采用与 `.gitignore` 相同的极简按行格式（每行一个相对 `source/` 的文件或文件夹路径，`#` 开头为注释，空行忽略）。命中项自动从加密二进制排除（支持任意二进制/办公文件），打包时原样明文复制到最终用户根目录（与 `workspace/` 同级），规则中对它们的相对引用会自动改写为最终用户根目录路径，且 `core` 运行时自动将其加入根目录白名单防止非空项目误报；严禁指向框架保留路径或 `workspace/`。
+- **独立明文根资产清单（`public-assets`）**：与 `agentpack.json` 同级，采用与 `.gitignore` 相同的极简按行格式（每行一个路径，`#` 开头为注释，空行忽略）。同时支持 `source/` 外部（项目根目录相对路径如 `工程/`）与 `source/` 内部（如 `source/samples` 或 `samples`），最终统一输出到最终用户根目录（与 `.agents/`、`workspace/` 同级）；若清单中涉及的 `source/` 内外存在同名文件/目录则体检直接报错。命中项自动从加密二进制排除（支持任意二进制/办公文件），规则中对它们的相对引用会自动改写，且 `core` 运行时自动加入根目录白名单；严禁指向框架保留路径或 `workspace/`。
 
 ---
 

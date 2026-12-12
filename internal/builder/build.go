@@ -46,7 +46,7 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	publicAssets, err := config.LoadPublicAssets(projectDir)
+	publicAssets, err := config.ResolvePublicAssets(projectDir, cfg.SourceDir)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,9 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 
 	buildTime := time.Now().Format("2006-01-02 15:04:05")
-	releaseDir := filepath.Join(projectDir, cfg.ReleaseDir)
+	buildBaseDir := filepath.Join(projectDir, cfg.ReleaseDir)
+	pkgName := fmt.Sprintf("%s-v%s", cfg.Name, cfg.Version)
+	releaseDir := filepath.Join(buildBaseDir, pkgName)
 	if err := os.RemoveAll(releaseDir); err != nil {
 		return nil, err
 	}
@@ -259,8 +261,8 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 	builtFiles = append(builtFiles, "README.md")
 
-	// 4. 递归打包成品 zip（保留 .agents/bin/ 下 Unix 二进制可执行权限位）
-	zipPath := filepath.Join(projectDir, fmt.Sprintf("%s-v%s-release.zip", cfg.Name, cfg.Version))
+	// 4. 递归打包成品 zip（统一输出至 build/<name>-v<version>.zip，保留 .agents/bin/ 下 Unix 二进制可执行权限位）
+	zipPath := filepath.Join(buildBaseDir, pkgName+".zip")
 	if err := createReleaseZip(releaseDir, zipPath); err != nil {
 		return nil, err
 	}
@@ -497,21 +499,20 @@ func createReleaseZip(releaseDir, zipPath string) error {
 	})
 }
 
-func copyPublicAssets(projectDir string, cfg *config.Config, entries []config.PublicAssetEntry, releaseDir string) ([]string, error) {
+func copyPublicAssets(projectDir string, cfg *config.Config, entries []config.ResolvedPublicAsset, releaseDir string) ([]string, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
 	var copied []string
 	for _, e := range entries {
-		if e.From == "" || e.To == "" || config.IsReservedPublicTarget(e.To) {
+		if e.Missing || e.Ambiguous || e.FromAbs == "" || e.To == "" || config.IsReservedPublicTarget(e.To) {
 			continue
 		}
-		srcPath := filepath.Join(sourceRoot, filepath.FromSlash(e.From))
+		srcPath := e.FromAbs
 		dstPath := filepath.Join(releaseDir, filepath.FromSlash(e.To))
 		info, err := os.Stat(srcPath)
 		if err != nil {
-			return nil, fmt.Errorf("明文资产源文件/目录不存在 (%s): %w", e.From, err)
+			return nil, fmt.Errorf("明文资产源文件/目录不存在 (%s): %w", e.Raw, err)
 		}
 		if !info.IsDir() {
 			if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {

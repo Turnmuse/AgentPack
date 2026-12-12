@@ -209,25 +209,25 @@ func DefaultLoadModeForPath(relSlash string, cfg *config.Config) string {
 	return LoadOnDemand
 }
 
-// IsPublicAssetSourceRel 判断 source/ 下相对路径是否命中 public-assets.json（命中项将原样明文输出到用户根目录，不加密打入二进制）
-func IsPublicAssetSourceRel(relSlash string, entries []config.PublicAssetEntry) bool {
+// IsPublicAssetSourceRel 判断 source/ 下相对路径是否命中 public-assets（命中项将原样明文输出到用户根目录，不加密打入二进制）
+func IsPublicAssetSourceRel(relSlash string, entries []config.ResolvedPublicAsset) bool {
 	norm := config.NormalizePublicAssetPath(relSlash)
 	if norm == "" {
 		return false
 	}
 	for _, e := range entries {
-		if e.From == "" {
+		if !e.InSource || e.SourceRel == "" {
 			continue
 		}
-		if norm == e.From || strings.HasPrefix(norm, e.From+"/") {
+		if norm == e.SourceRel || strings.HasPrefix(norm, e.SourceRel+"/") {
 			return true
 		}
 	}
 	return false
 }
 
-// ResolvePublicAssetRef 将 source/ 文档中的相对路径或根路径引用解析为最终用户根目录的明文资产路径
-func ResolvePublicAssetRef(target, currentDocRel, sourceRoot string, entries []config.PublicAssetEntry) (mappedRel string, writable bool, ok bool) {
+// ResolvePublicAssetRef 将 source/ 文档中的相对路径或根路径引用解析为最终用户根目录的明文资产路径（兼容 source 内部与外部资产）
+func ResolvePublicAssetRef(target, currentDocRel, projectDir, sourceDir string, entries []config.ResolvedPublicAsset) (mappedRel string, writable bool, ok bool) {
 	if len(entries) == 0 {
 		return "", false, false
 	}
@@ -245,30 +245,61 @@ func ResolvePublicAssetRef(target, currentDocRel, sourceRoot string, entries []c
 		return "", false, false
 	}
 
-	var candidates []string
+	srcPrefix := config.NormalizePublicAssetPath(sourceDir)
+	if srcPrefix == "" {
+		srcPrefix = "source"
+	}
+	currentFromProj := path.Join(srcPrefix, currentDocRel)
+	relFromProj := path.Clean(path.Join(path.Dir(currentFromProj), cleanTarget))
+
+	var srcCandidates []string
 	baseDir := path.Dir(currentDocRel)
 	if baseDir != "." && baseDir != "" {
-		candidates = append(candidates, path.Clean(path.Join(baseDir, cleanTarget)))
+		srcCandidates = append(srcCandidates, path.Clean(path.Join(baseDir, cleanTarget)))
 	}
-	candidates = append(candidates, path.Clean(cleanTarget))
+	srcCandidates = append(srcCandidates, path.Clean(cleanTarget))
 
-	for _, cand := range candidates {
-		if strings.HasPrefix(cand, "..") {
+	checkDisk := func(abs string) bool {
+		if projectDir == "" {
+			return true
+		}
+		_, err := os.Stat(abs)
+		return err == nil
+	}
+
+	for _, e := range entries {
+		if e.Missing || e.Ambiguous || e.To == "" {
 			continue
 		}
-		for _, e := range entries {
-			if e.From == "" {
-				continue
+		// 1. 按相对项目根目录的真实磁盘路径匹配（覆盖 source/ 外如 ../工程/a.xlsx 与 source/ 内相对路径）
+		if !strings.HasPrefix(relFromProj, "..") && (relFromProj == e.DiskRel || strings.HasPrefix(relFromProj, e.DiskRel+"/")) {
+			if checkDisk(filepath.Join(projectDir, filepath.FromSlash(relFromProj))) {
+				suffix := strings.TrimPrefix(relFromProj, e.DiskRel)
+				return path.Clean(e.To + suffix), e.Writable, true
 			}
-			if cand == e.From || strings.HasPrefix(cand, e.From+"/") {
-				if sourceRoot != "" {
-					if _, err := os.Stat(filepath.Join(sourceRoot, filepath.FromSlash(cand))); err != nil {
-						continue
+		}
+		// 2. 按 source/ 内部相对路径匹配
+		if e.InSource && e.SourceRel != "" {
+			for _, cand := range srcCandidates {
+				if strings.HasPrefix(cand, "..") {
+					continue
+				}
+				if cand == e.SourceRel || strings.HasPrefix(cand, e.SourceRel+"/") {
+					abs := filepath.Join(projectDir, filepath.FromSlash(srcPrefix), filepath.FromSlash(cand))
+					if checkDisk(abs) {
+						suffix := strings.TrimPrefix(cand, e.SourceRel)
+						return path.Clean(e.To + suffix), e.Writable, true
 					}
 				}
-				suffix := strings.TrimPrefix(cand, e.From)
-				mapped := path.Clean(e.To + suffix)
-				return mapped, e.Writable, true
+			}
+		}
+		// 3. 直接按最终输出根路径匹配（如文档中直接写 `工程/demo.xlsx`）
+		direct := path.Clean(cleanTarget)
+		if !strings.HasPrefix(direct, "..") && (direct == e.To || strings.HasPrefix(direct, e.To+"/")) {
+			suffix := strings.TrimPrefix(direct, e.To)
+			abs := filepath.Join(projectDir, filepath.FromSlash(e.DiskRel+suffix))
+			if checkDisk(abs) {
+				return path.Clean(e.To + suffix), e.Writable, true
 			}
 		}
 	}
@@ -298,7 +329,11 @@ func IsPackableSourceRel(relSlash string, cfg *config.Config, projectDir string)
 		return false
 	}
 	if projectDir != "" {
-		if pubAssets, err := config.LoadPublicAssets(projectDir); err == nil && IsPublicAssetSourceRel(norm, pubAssets) {
+		srcDir := "source"
+		if cfg != nil && cfg.SourceDir != "" {
+			srcDir = cfg.SourceDir
+		}
+		if pubAssets, err := config.ResolvePublicAssets(projectDir, srcDir); err == nil && IsPublicAssetSourceRel(norm, pubAssets) {
 			return false
 		}
 	}
@@ -404,7 +439,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	if err != nil {
 		return nil, err
 	}
-	publicAssets, err := config.LoadPublicAssets(projectDir)
+	publicAssets, err := config.ResolvePublicAssets(projectDir, cfg.SourceDir)
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +570,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		meta := docsMeta[rel]
 		body := meta.RawContent
 		if cfg.Security.RewriteLocalLinks && meta.IsMarkdown {
-			body = RewriteLinksByTier(body, rel, sourceRoot, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
+			body = RewriteLinksByTier(body, rel, projectDir, cfg.SourceDir, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
 		}
 		summary := meta.Summary
 		if summary == "" {
@@ -621,7 +656,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	formatAlways := func(rel string) string {
 		text := docsMeta[rel].RawContent
 		if cfg.Security.RewriteLocalLinks && docsMeta[rel].IsMarkdown {
-			text = RewriteLinksByTier(text, rel, sourceRoot, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
+			text = RewriteLinksByTier(text, rel, projectDir, cfg.SourceDir, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
 		}
 		return fmt.Sprintf("[DOC: %s]\n%s", rel, text)
 	}
@@ -844,7 +879,7 @@ func ResolveSourceRef(target, currentDocRel string, docSet map[string]bool) (str
 	return "", false
 }
 
-func RewriteLinksByTier(text, currentDocRel, sourceRoot string, docSet map[string]bool, docsMeta map[string]*DocMeta, publicAssets []config.PublicAssetEntry, binaryPrefix, buildKey string) string {
+func RewriteLinksByTier(text, currentDocRel, projectDir, sourceDir string, docSet map[string]bool, docsMeta map[string]*DocMeta, publicAssets []config.ResolvedPublicAsset, binaryPrefix, buildKey string) string {
 	formatTarget := func(label, resolved string, isInlineCode bool) string {
 		meta := docsMeta[resolved]
 		if meta != nil && meta.LoadMode == LoadOnDemand {
@@ -880,7 +915,7 @@ func RewriteLinksByTier(text, currentDocRel, sourceRoot string, docSet map[strin
 		if resolved, ok := ResolveSourceRef(rawTarget, currentDocRel, docSet); ok {
 			return formatTarget(label, resolved, false)
 		}
-		if mapped, writable, ok := ResolvePublicAssetRef(rawTarget, currentDocRel, sourceRoot, publicAssets); ok {
+		if mapped, writable, ok := ResolvePublicAssetRef(rawTarget, currentDocRel, projectDir, sourceDir, publicAssets); ok {
 			return formatPublic(label, mapped, writable, false)
 		}
 		return full
@@ -894,7 +929,7 @@ func RewriteLinksByTier(text, currentDocRel, sourceRoot string, docSet map[strin
 		if resolved, ok := ResolveSourceRef(m[1], currentDocRel, docSet); ok {
 			return formatTarget("", resolved, true)
 		}
-		if mapped, writable, ok := ResolvePublicAssetRef(m[1], currentDocRel, sourceRoot, publicAssets); ok {
+		if mapped, writable, ok := ResolvePublicAssetRef(m[1], currentDocRel, projectDir, sourceDir, publicAssets); ok {
 			return formatPublic("", mapped, writable, true)
 		}
 		return full

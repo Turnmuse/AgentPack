@@ -56,7 +56,7 @@
 | :--- | :--- | :--- |
 | `name` / `version` / `description` | string | 工作区包名、版本号（影响成品 `.zip` 文件名）与简介 |
 | `locale` | `"auto"` | CLI 与用户 `README.md` 语言：`zh` \| `en` \| `auto` |
-| `sourceDir` / `releaseDir` | `"source"` / `"release"` | 业务源目录与打包发布输出目录 |
+| `sourceDir` / `releaseDir` | `"source"` / `"build"` | 业务源目录与打包发布输出目录（成品目录与 `.zip` 统一输出至 `build/<name>-v<version>`） |
 | `loading.always` / `loading.onDemand` | `["rules"]` / `["templates","references"]` | 控制 `source/` 下各目录的默认加载层级（相对 `sourceDir`，最长前缀优先） |
 | `coreCli.binaryPrefix` / `coreCli.maxChars` | `"core"` / `11000` | 核心二进制前缀与单页安全字符上限（Unicode 字符计） |
 | `security.injectAntiExtract` / `rewriteLocalLinks` / `scanSecrets` | `true` | 防提取护栏注入、相对路径自动改写、密钥与本机绝对路径体检开关 |
@@ -64,6 +64,6 @@
 | `studioCli.enabled` / `webDir` | `false` / `"web"` | 可选：本地静态 Web 预览开关与相对 `sourceDir` 的网页目录 |
 
 - **明文输出到最终用户根目录（`public-assets`）**：
-  - 写法与 `.gitignore` 完全相同：每行写一个相对 `source/` 的文件或文件夹路径（如 `samples`、`assets/brand-guide.pdf`），`#` 开头为注释，空行忽略。
-  - 命中项**不加密打入核心二进制**，打包时原样明文复制到最终用户根目录（与 `workspace/` 同级，支持图片/PDF/Excel 等任意文件），规则中对它们的相对引用会自动改写为最终用户根目录路径；严禁指向框架保留路径或 `workspace/`。
+  - 写法与 `.gitignore` 相同：每行一个路径，`#` 开头为注释，空行忽略；**同时支持项目根目录外部路径（如 `工程/`）与 `source/` 内部路径（如 `source/samples` 或 `samples`）**，最终统一输出到最终用户根目录（与 `.agents/`、`workspace/` 同级）。
+  - 若 `public-assets` 涉及的 `source/` 内外存在同名文件/目录，体检会直接报错要求改名；命中项不加密打入核心二进制（支持任意文件），规则中的引用会自动改写，严禁指向框架保留路径或 `workspace/`。
 - **核心开发命令（AI 执行时统一附加 `--agent`）**：`agentpack --agent check`（全量体检）｜`agentpack --agent build --target all`（双端打包）｜`agentpack --agent plugin list / check`｜`agentpack --agent logs`。完整说明见 `.agents/docs/agentpack-manual.md`。

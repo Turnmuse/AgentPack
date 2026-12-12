@@ -87,7 +87,7 @@ func Default(projectName string) *Config {
 		Description: "AgentPack 封装式项目级规则工作区",
 		Locale:      "auto",
 		SourceDir:   "source",
-		ReleaseDir:  "release",
+		ReleaseDir:  "build",
 		Loading: LoadingConfig{
 			Always:   []string{"rules"},
 			OnDemand: []string{"templates", "references"},
@@ -132,7 +132,7 @@ func Load(dir string) (*Config, error) {
 		cfg.SourceDir = "source"
 	}
 	if cfg.ReleaseDir == "" {
-		cfg.ReleaseDir = "release"
+		cfg.ReleaseDir = "build"
 	}
 	if cfg.CoreCLI.BinaryPrefix == "" {
 		cfg.CoreCLI.BinaryPrefix = "core"
