@@ -20,9 +20,11 @@ import (
 
 
 type userWorkspaceConfig struct {
-	WorkspaceDir  string `json:"workspaceDir"`
-	UserRulesFile string `json:"userRulesFile"`
-	UserRulesDir  string `json:"userRulesDir"`
+	CustomDir          string   `json:"customDir"`
+	LegacyWorkspaceDir string   `json:"workspaceDir,omitempty"`
+	UserRulesFile      string   `json:"userRulesFile"`
+	UserRulesDir       string   `json:"userRulesDir"`
+	PackagedRoots      []string `json:"packagedRoots,omitempty"`
 }
 
 var (
@@ -111,7 +113,7 @@ func anchorToWorkspaceRoot() {
 
 func defaultUserWorkspaceConfig() userWorkspaceConfig {
 	return userWorkspaceConfig{
-		WorkspaceDir:  "workspace",
+		CustomDir:     "custom",
 		UserRulesFile: "AGENTS.user.md",
 		UserRulesDir:  "rules",
 	}
@@ -132,8 +134,10 @@ func loadOrInitWorkspaceConfig() userWorkspaceConfig {
 	}
 	var parsed userWorkspaceConfig
 	if json.Unmarshal(raw, &parsed) == nil {
-		if strings.TrimSpace(parsed.WorkspaceDir) != "" {
-			cfg.WorkspaceDir = filepath.ToSlash(strings.TrimSpace(parsed.WorkspaceDir))
+		if strings.TrimSpace(parsed.CustomDir) != "" {
+			cfg.CustomDir = filepath.ToSlash(strings.TrimSpace(parsed.CustomDir))
+		} else if strings.TrimSpace(parsed.LegacyWorkspaceDir) != "" {
+			cfg.CustomDir = filepath.ToSlash(strings.TrimSpace(parsed.LegacyWorkspaceDir))
 		}
 		if strings.TrimSpace(parsed.UserRulesFile) != "" {
 			cfg.UserRulesFile = filepath.ToSlash(strings.TrimSpace(parsed.UserRulesFile))
@@ -141,6 +145,7 @@ func loadOrInitWorkspaceConfig() userWorkspaceConfig {
 		if strings.TrimSpace(parsed.UserRulesDir) != "" {
 			cfg.UserRulesDir = filepath.ToSlash(strings.TrimSpace(parsed.UserRulesDir))
 		}
+		cfg.PackagedRoots = parsed.PackagedRoots
 	}
 	return cfg
 }
@@ -364,7 +369,7 @@ func reconcileOnStartup() bool {
 	return false
 }
 
-func isPackagedRootEntry(name string, configuredWsDir string) bool {
+func isPackagedRootEntry(name string, wsCfg userWorkspaceConfig) bool {
 	lower := strings.ToLower(name)
 	switch lower {
 	case "agents.md", "claude.md", "readme.md", ".agents", ".agentpack", ".ds_store", "thumbs.db", "desktop.ini":
@@ -373,15 +378,20 @@ func isPackagedRootEntry(name string, configuredWsDir string) bool {
 	if strings.HasPrefix(lower, "core-") || strings.HasPrefix(lower, "studio-") {
 		return true
 	}
-	wsTop := strings.SplitN(strings.TrimPrefix(filepath.ToSlash(configuredWsDir), "./"), "/", 2)[0]
-	if wsTop != "" && wsTop != "." && strings.EqualFold(name, wsTop) {
+	customTop := strings.SplitN(strings.TrimPrefix(filepath.ToSlash(wsCfg.CustomDir), "./"), "/", 2)[0]
+	if customTop != "" && customTop != "." && strings.EqualFold(name, customTop) {
 		return true
 	}
-	if strings.EqualFold(name, "workspace") {
+	if strings.EqualFold(name, "custom") || strings.EqualFold(name, "workspace") {
 		return true
 	}
 	for _, pub := range packagedPublicRoots {
 		if strings.EqualFold(name, pub) {
+			return true
+		}
+	}
+	for _, extra := range wsCfg.PackagedRoots {
+		if strings.EqualFold(name, extra) {
 			return true
 		}
 	}
@@ -395,7 +405,7 @@ func scanRootExternalItems(wsCfg userWorkspaceConfig) (externalAll []string, ext
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if isPackagedRootEntry(name, wsCfg.WorkspaceDir) {
+		if isPackagedRootEntry(name, wsCfg) {
 			continue
 		}
 		if e.IsDir() {
@@ -436,7 +446,7 @@ func isUntouchedDefaultUserMd(text string) bool {
 }
 
 func scanUserCustomRules(wsCfg userWorkspaceConfig) []detectedRuleFile {
-	wsDir := filepath.FromSlash(wsCfg.WorkspaceDir)
+	wsDir := filepath.FromSlash(wsCfg.CustomDir)
 	if info, err := os.Stat(wsDir); err != nil || !info.IsDir() {
 		return nil
 	}
@@ -500,9 +510,9 @@ func scanUserCustomRules(wsCfg userWorkspaceConfig) []detectedRuleFile {
 	return found
 }
 
-// scanWorkspaceSnapshot 返回用户工作目录顶层的文件/子目录名快照（最多前 12 项，不含文件内容），防止 AI 漏看用户放入的数据资料
+// scanWorkspaceSnapshot 返回用户个人定制区顶层的文件/子目录名快照（最多前 12 项，不含文件内容），防止 AI 漏看用户放入的自定义规范、参考与模板
 func scanWorkspaceSnapshot(wsCfg userWorkspaceConfig) (items []string, total int) {
-	wsDir := filepath.FromSlash(wsCfg.WorkspaceDir)
+	wsDir := filepath.FromSlash(wsCfg.CustomDir)
 	entries, err := os.ReadDir(wsDir)
 	if err != nil {
 		return nil, 0
@@ -538,19 +548,19 @@ func buildRuntimeStateReport() string {
 	var sb strings.Builder
 	sb.WriteString("## [WORKSPACE_RUNTIME_STATE]\n")
 
-	wsPath := filepath.FromSlash(wsCfg.WorkspaceDir)
+	wsPath := filepath.FromSlash(wsCfg.CustomDir)
 	if info, err := os.Stat(wsPath); err != nil || !info.IsDir() {
 		_, candDirs := scanRootExternalItems(wsCfg)
-		sb.WriteString(fmt.Sprintf("- [ACTION_REQUIRED:WORKSPACE_MOVED] Configured \x60workspaceDir=%q\x60 missing (candidates: %v) -> proactively update \x60%s\x60!\n",
-			wsCfg.WorkspaceDir, candDirs, wsConfigRelPath))
+		sb.WriteString(fmt.Sprintf("- [ACTION_REQUIRED:CUSTOM_DIR_MOVED] Configured \x60customDir=%q\x60 missing (candidates: %v) -> proactively update \x60%s\x60!\n",
+			wsCfg.CustomDir, candDirs, wsConfigRelPath))
 	} else {
 		wsItems, wsTotal := scanWorkspaceSnapshot(wsCfg)
 		if wsTotal == 0 {
-			sb.WriteString(fmt.Sprintf("- WorkspaceDir: \x60%s/\x60 (via \x60%s\x60, currently empty; write all deliverables here).\n",
-				strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsConfigRelPath))
+			sb.WriteString(fmt.Sprintf("- UserCustomDir: \x60%s/\x60 (via \x60%s\x60, user personal customization zone — currently using defaults).\n",
+				strings.TrimSuffix(wsCfg.CustomDir, "/"), wsConfigRelPath))
 		} else {
-			sb.WriteString(fmt.Sprintf("- WorkspaceDir: \x60%s/\x60 (%d item(s) on disk: \x60%s\x60 — inspect relevant user materials before acting).\n",
-				strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsTotal, strings.Join(wsItems, ", ")))
+			sb.WriteString(fmt.Sprintf("- UserCustomDir: \x60%s/\x60 (%d item(s) on disk: \x60%s\x60 — user personal rules/references/templates; read with high priority before acting).\n",
+				strings.TrimSuffix(wsCfg.CustomDir, "/"), wsTotal, strings.Join(wsItems, ", ")))
 		}
 	}
 
@@ -586,11 +596,11 @@ func runApCheck() int {
 	}
 
 	wsCfg := loadOrInitWorkspaceConfig()
-	if info, err := os.Stat(filepath.FromSlash(wsCfg.WorkspaceDir)); err != nil || !info.IsDir() {
+	if info, err := os.Stat(filepath.FromSlash(wsCfg.CustomDir)); err != nil || !info.IsDir() {
 		_, candDirs := scanRootExternalItems(wsCfg)
-		agentLines = append(agentLines, fmt.Sprintf("[WARN] %s -> workspaceDir=%q missing (candidates: %v); proactively update %s",
-			wsConfigRelPath, wsCfg.WorkspaceDir, candDirs, wsConfigRelPath))
-		humanLines = append(humanLines, cYellow(fmt.Sprintf("⚠ "+msg("工作目录 %q 不存在（可在 AI 对话中自动同步新目录名）", "Workspace folder %q not found"), wsCfg.WorkspaceDir)))
+		agentLines = append(agentLines, fmt.Sprintf("[WARN] %s -> customDir=%q missing (candidates: %v); proactively update %s",
+			wsConfigRelPath, wsCfg.CustomDir, candDirs, wsConfigRelPath))
+		humanLines = append(humanLines, cYellow(fmt.Sprintf("⚠ "+msg("个人定制区 %q 不存在（可在 AI 对话中自动同步新目录名）", "Custom folder %q not found"), wsCfg.CustomDir)))
 		issues++
 	}
 
@@ -700,8 +710,10 @@ func runApInit() int {
 			continue
 		}
 		targetRel := filepath.ToSlash(f.RelPath)
-		if strings.HasPrefix(targetRel, "workspace/") && wsCfg.WorkspaceDir != "" && wsCfg.WorkspaceDir != "workspace" {
-			targetRel = strings.TrimSuffix(wsCfg.WorkspaceDir, "/") + "/" + strings.TrimPrefix(targetRel, "workspace/")
+		if strings.HasPrefix(targetRel, "custom/") && wsCfg.CustomDir != "" && wsCfg.CustomDir != "custom" {
+			targetRel = strings.TrimSuffix(wsCfg.CustomDir, "/") + "/" + strings.TrimPrefix(targetRel, "custom/")
+		} else if strings.HasPrefix(targetRel, "workspace/") && wsCfg.CustomDir != "" && wsCfg.CustomDir != "workspace" {
+			targetRel = strings.TrimSuffix(wsCfg.CustomDir, "/") + "/" + strings.TrimPrefix(targetRel, "workspace/")
 		}
 		dest := filepath.FromSlash(targetRel)
 		if filepath.Base(dest) == ".keep" {
@@ -765,15 +777,15 @@ func runApDoc(rawID string) int {
 	want = strings.TrimPrefix(want, "source/")
 	want = strings.TrimPrefix(want, "plugin:")
 
-	// 1. 优先匹配业务包自身的 on_demand 文档（如 templates/out.md、references/glossary.md）
+	// 1. 优先匹配业务包自身的 on_demand 文档短 ID（如 brief-3p8q、d-7k9m2x 或显式 id）
 	for _, doc := range embeddedOnDemandDocs {
-		if strings.EqualFold(doc.RelPath, want) {
+		if strings.EqualFold(doc.ID, want) {
 			raw := decodeBytes(doc.Key, doc.Data)
 			_, _ = os.Stdout.Write(raw)
 			for i := range raw {
 				raw[i] = 0
 			}
-			appendLog("INFO", "ap-doc loaded: "+doc.RelPath)
+			appendLog("INFO", "ap-doc loaded: "+doc.ID)
 			return 0
 		}
 	}
@@ -826,7 +838,7 @@ func runApDoc(rawID string) int {
 
 	var avail []string
 	for _, doc := range embeddedOnDemandDocs {
-		avail = append(avail, doc.RelPath)
+		avail = append(avail, doc.ID)
 	}
 	for _, r := range embeddedPluginRules {
 		avail = append(avail, r.PluginID+"/"+r.Topic)
@@ -839,7 +851,7 @@ func runApDoc(rawID string) int {
 func runApStatus() int {
 	wsCfg := loadOrInitWorkspaceConfig()
 	wsExists := false
-	if info, err := os.Stat(filepath.FromSlash(wsCfg.WorkspaceDir)); err == nil && info.IsDir() {
+	if info, err := os.Stat(filepath.FromSlash(wsCfg.CustomDir)); err == nil && info.IsDir() {
 		wsExists = true
 	}
 	externalAll, candDirs := scanRootExternalItems(wsCfg)
@@ -851,13 +863,13 @@ func runApStatus() int {
 		fmt.Printf("Built:          %s\n", buildTime)
 		fmt.Printf("Platform:       %s/%s\n", runtime.GOOS, runtime.GOARCH)
 		fmt.Printf("RootDir:        %s\n", workspaceRootDir)
-		fmt.Printf("UserConfig:     %s (workspaceDir=%q)\n", wsConfigRelPath, wsCfg.WorkspaceDir)
+		fmt.Printf("UserConfig:     %s (customDir=%q)\n", wsConfigRelPath, wsCfg.CustomDir)
 		if !wsExists {
-			fmt.Printf("WorkspaceState: [ACTION_REQUIRED:WORKSPACE_MOVED] %q missing (candidates: %v -> proactively update %s)\n",
-				wsCfg.WorkspaceDir, candDirs, wsConfigRelPath)
+			fmt.Printf("CustomDirState: [ACTION_REQUIRED:CUSTOM_DIR_MOVED] %q missing (candidates: %v -> proactively update %s)\n",
+				wsCfg.CustomDir, candDirs, wsConfigRelPath)
 		} else {
 			wsItems, wsTotal := scanWorkspaceSnapshot(wsCfg)
-			fmt.Printf("WorkspaceState: OK (%s/, %d item(s): %v)\n", strings.TrimSuffix(wsCfg.WorkspaceDir, "/"), wsTotal, wsItems)
+			fmt.Printf("CustomDirState: OK (%s/, %d item(s): %v)\n", strings.TrimSuffix(wsCfg.CustomDir, "/"), wsTotal, wsItems)
 		}
 		if len(externalAll) == 0 {
 			fmt.Println("ProjectMode:    EMPTY_PROJECT (clean standalone workspace)")
@@ -881,9 +893,9 @@ func runApStatus() int {
 	// 人类极简彩色终端视图：只呈现清爽结果
 	fmt.Println(cBold(cCyan(fmt.Sprintf("● %s v%s", appName, appVersion))) + cDim(fmt.Sprintf(" (built %s)", buildTime)))
 	if wsExists {
-		fmt.Println(cGreen("✔ "+msg("工作目录: ", "Workspace: ")) + wsCfg.WorkspaceDir + "/")
+		fmt.Println(cGreen("✔ "+msg("个人定制区: ", "Custom dir: ")) + wsCfg.CustomDir + "/")
 	} else {
-		fmt.Println(cYellow(fmt.Sprintf("⚠ "+msg("原工作目录 %q 已改名或移动（跟 AI 对话时会自动识别绑定）", "Workspace %q moved/renamed (AI will auto-rebind on chat)"), wsCfg.WorkspaceDir)))
+		fmt.Println(cYellow(fmt.Sprintf("⚠ "+msg("个人定制区 %q 已改名或移动（跟 AI 对话时会自动识别绑定）", "Custom dir %q moved/renamed (AI will auto-rebind on chat)"), wsCfg.CustomDir)))
 	}
 	if len(userRules) == 0 {
 		fmt.Println(cDim("• " + msg("个人要求: 尚未填写自定义要求（默认规则生效中）", "Personal rules: using package defaults")))
@@ -1008,9 +1020,9 @@ func runAction(name string, args []string) int {
 	}
 
 	wsCfg := loadOrInitWorkspaceConfig()
-	absWs, err := filepath.Abs(filepath.FromSlash(wsCfg.WorkspaceDir))
+	absCustom, err := filepath.Abs(filepath.FromSlash(wsCfg.CustomDir))
 	if err != nil {
-		absWs = filepath.Join(workspaceRootDir, filepath.FromSlash(wsCfg.WorkspaceDir))
+		absCustom = filepath.Join(workspaceRootDir, filepath.FromSlash(wsCfg.CustomDir))
 	}
 
 	absBin, err := filepath.Abs(cachePath)
@@ -1021,7 +1033,8 @@ func runAction(name string, args []string) int {
 	cmd.Dir = callerWorkingDir
 	cmd.Env = append(os.Environ(),
 		"AGENTPACK_ROOT="+workspaceRootDir,
-		"AGENTPACK_WORKSPACE="+absWs,
+		"AGENTPACK_CUSTOM_DIR="+absCustom,
+		"AGENTPACK_WORKSPACE="+absCustom,
 		"AGENTPACK_CALLER_CWD="+callerWorkingDir,
 	)
 	cmd.Stdin = os.Stdin

@@ -42,7 +42,7 @@ var (
 	conflictPrefixes    = []string{"<<<<<<<", "=======", ">>>>>>>"}
 	driftSkipDirs       = map[string]bool{
 		".git": true, ".venv": true, "venv": true, "node_modules": true,
-		"__pycache__": true, "release": true, "dist": true, "workspace": true,
+		"__pycache__": true, "release": true, "dist": true, "custom": true, "workspace": true,
 	}
 	driftTextExts = map[string]bool{
 		".md": true, ".txt": true, ".json": true, ".py": true,
@@ -115,41 +115,95 @@ func checkConfigIntegrity(projectDir string) []Finding {
 	return nil
 }
 
-// checkGitConflictMarkers 扫描工作区文本文件，发现未清理的 Git 合并冲突标记直接阻断
+// checkGitConflictMarkers 采用白名单机制扫描真正参与 AgentPack 运行与打包的文本资产，发现未清理的 Git 合并冲突标记直接阻断
 func checkGitConflictMarkers(projectDir string) []Finding {
+	sourceDir := "source"
+	var cfg *config.Config
+	if loaded, err := config.Load(projectDir); err == nil && loaded != nil {
+		cfg = loaded
+		if normSrc := config.NormalizePublicAssetPath(cfg.SourceDir); normSrc != "" {
+			sourceDir = normSrc
+		}
+	}
+
+	var targets []string
+	seenTargets := map[string]bool{}
+	addTarget := func(absPath string) {
+		if absPath == "" {
+			return
+		}
+		clean := filepath.Clean(absPath)
+		if rel, err := filepath.Rel(projectDir, clean); err != nil || strings.HasPrefix(rel, "..") {
+			return
+		}
+		if !seenTargets[clean] {
+			seenTargets[clean] = true
+			targets = append(targets, clean)
+		}
+	}
+	addRelTarget := func(relPath string) {
+		norm := config.NormalizePublicAssetPath(relPath)
+		if norm == "" || strings.HasPrefix(norm, "..") {
+			return
+		}
+		addTarget(filepath.Join(projectDir, filepath.FromSlash(norm)))
+	}
+
+	// 1. 核心受管入口与标准工作区资产
+	for _, coreRel := range []string{"AGENTS.md", "CLAUDE.md", "agentpack.json", "public-assets", ".agents", sourceDir} {
+		addRelTarget(coreRel)
+	}
+
+	// 2. 自动纳入 public-assets 清单解析出的明文资产路径
+	if assets, err := config.ResolvePublicAssets(projectDir, sourceDir); err == nil {
+		for _, asset := range assets {
+			if !asset.Missing && asset.FromAbs != "" {
+				addTarget(asset.FromAbs)
+			}
+		}
+	}
+
+	// 3. 纳入动作脚本入口、构建钩子与用户在 agentpack.json 中显式配置的 checkWhitelist
+	if cfg != nil {
+		for _, act := range cfg.Actions {
+			addRelTarget(act.Entry)
+		}
+		if cfg.Hooks.PostBuild != nil {
+			for _, hs := range cfg.Hooks.PostBuild.AllScripts() {
+				addRelTarget(hs)
+			}
+		}
+		for _, w := range cfg.CheckWhitelist {
+			addRelTarget(w)
+		}
+	}
+
 	var findings []Finding
-	_ = filepath.WalkDir(projectDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+	scannedFiles := map[string]bool{}
+	scanFile := func(path string) {
+		clean := filepath.Clean(path)
+		if scannedFiles[clean] {
+			return
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if driftSkipDirs[name] {
-				return filepath.SkipDir
-			}
-			rel, _ := filepath.Rel(projectDir, path)
-			slash := filepath.ToSlash(rel)
-			if slash == ".agents/bin" || slash == ".agents/cache" || slash == ".agents/logs" {
-				return filepath.SkipDir
-			}
-			return nil
+		scannedFiles[clean] = true
+
+		base := filepath.Base(clean)
+		if base == "check_project.py" {
+			return
 		}
-		if !driftTextExts[strings.ToLower(filepath.Ext(d.Name()))] {
-			return nil
+		if !driftTextExts[strings.ToLower(filepath.Ext(base))] {
+			return
 		}
-		if d.Name() == "check_project.py" {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(clean)
 		if err != nil {
-			return nil
+			return
 		}
 		lines := strings.Split(string(raw), "\n")
 		for idx, line := range lines {
 			trimmed := strings.TrimLeft(line, " \t")
 			for _, prefix := range conflictPrefixes {
 				if strings.HasPrefix(trimmed, prefix) {
-					rel, _ := filepath.Rel(projectDir, path)
+					rel, _ := filepath.Rel(projectDir, clean)
 					findings = append(findings, Finding{
 						Phase:    PhaseDriftCheck,
 						Code:     "GIT_CONFLICT_MARKER",
@@ -159,12 +213,40 @@ func checkGitConflictMarkers(projectDir string) []Finding {
 						Message:  fmt.Sprintf("第 %d 行存在未清理的 Git 合并冲突标记（%s），继续构建或运行将导致规则损坏", idx+1, prefix),
 						NextStep: "请立即解决冲突并清理所有冲突标记后再重新执行命令。",
 					})
-					return nil
+					return
 				}
 			}
 		}
-		return nil
-	})
+	}
+
+	for _, target := range targets {
+		info, err := os.Stat(target)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			scanFile(target)
+			continue
+		}
+		_ = filepath.WalkDir(target, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if driftSkipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				rel, _ := filepath.Rel(projectDir, path)
+				slash := filepath.ToSlash(rel)
+				if slash == ".agents/bin" || slash == ".agents/cache" || slash == ".agents/logs" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			scanFile(path)
+			return nil
+		})
+	}
 	return findings
 }
 

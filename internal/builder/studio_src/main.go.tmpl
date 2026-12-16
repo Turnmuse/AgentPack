@@ -1,0 +1,738 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+//go:embed all:web
+var embeddedWebFS embed.FS
+
+var (
+	workspaceRoot string
+	agentMode     bool
+)
+
+const (
+	defaultCloseGraceSecs = 45 // 关闭全部网页标签后 45 秒内自动关闭（确保 1 分钟内退出）
+	defaultTabStaleSecs   = 35 // 标签页失联超过 35 秒视为已关闭/崩溃
+)
+
+type studioState struct {
+	PID             int    `json:"pid"`
+	Port            int    `json:"port"`
+	URL             string `json:"url"`
+	Token           string `json:"token"`
+	StartedAt       string `json:"started_at"`
+	IdleSeconds     int    `json:"idle_seconds"`
+	CloseGraceSecs  int    `json:"close_grace_seconds"`
+}
+
+type healthResp struct {
+	OK           bool   `json:"ok"`
+	PID          int    `json:"pid"`
+	Token        string `json:"token"`
+	ActiveTabs   int    `json:"active_tabs"`
+	IdleSinceSec int64  `json:"idle_since_sec"`
+}
+
+// 由 AgentPack 自动无侵入注入到所有 HTML 页面的活跃与关页监控脚本（开发者无需在网页里写任何代码）：
+// 1. 每 15s 上报 /__studio_presence 维持标签存活（绝不刷新“用户操作”计时）；
+// 2. 监听主窗口与同源 iframe 的真实交互事件（鼠标/键盘/滚轮/触摸），节流上报 /__studio_activity 刷新 30 分钟无操作计时；
+// 3. 页面关闭（pagehide/beforeunload）时立即 sendBeacon('/__studio_leave')，全页关闭后服务端 45 秒内自动退出。
+const monitorSnippet = `<script>(function(){
+if(window.__apStudioMon)return;window.__apStudioMon=1;
+var tid=(Math.random().toString(36).slice(2)+Date.now().toString(36));
+var post=function(u){try{fetch(u,{method:"POST",keepalive:true});}catch(_){}};
+var sendPresence=function(){post("/__studio_presence?tab="+tid);};
+var lastAct=0;
+var onAct=function(){var n=Date.now();if(n-lastAct<8000)return;lastAct=n;post("/__studio_activity?tab="+tid);};
+var bind=function(t){try{["pointerdown","mousemove","keydown","wheel","scroll","touchstart","click"].forEach(function(e){t.addEventListener(e,onAct,{passive:true,capture:true});});}catch(_){}};
+bind(window);
+var hookFrames=function(){try{document.querySelectorAll("iframe").forEach(function(f){if(f.__apHooked)return;f.__apHooked=1;var h=function(){try{if(f.contentWindow)bind(f.contentWindow);}catch(_){}};f.addEventListener("load",h);h();});}catch(_){}};
+if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",hookFrames);}else{hookFrames();}
+setInterval(hookFrames,3000);
+sendPresence();
+setInterval(sendPresence,15000);
+var left=0;
+var leave=function(){if(left)return;left=1;try{if(navigator.sendBeacon){navigator.sendBeacon("/__studio_leave?tab="+tid);}else{post("/__studio_leave?tab="+tid);}}catch(_){}};
+window.addEventListener("pagehide",leave);
+window.addEventListener("beforeunload",leave);
+})();</script>`
+
+func main() {
+	initConsole()
+	workspaceRoot = resolveWorkspaceRoot()
+
+	rawArgs := os.Args[1:]
+	var args []string
+	for _, a := range rawArgs {
+		if a == "--agent" {
+			agentMode = true
+			continue
+		}
+		args = append(args, a)
+	}
+
+	if len(args) == 0 {
+		os.Exit(runStart(nil))
+	}
+
+	switch args[0] {
+	case "start":
+		os.Exit(runStart(args[1:]))
+	case "status":
+		os.Exit(runStatus())
+	case "stop":
+		os.Exit(runStop())
+	case "--_serve":
+		os.Exit(runServeDaemon(args[1:]))
+	case "--version", "-v", "version":
+		fmt.Printf("%s studio v%s (built %s)\n", appName, appVersion, buildTime)
+		os.Exit(0)
+	case "--help", "-h", "help":
+		printHelp()
+		os.Exit(0)
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", args[0])
+		printHelp()
+		os.Exit(1)
+	}
+}
+
+func resolveWorkspaceRoot() string {
+	exe, err := os.Executable()
+	if err == nil {
+		realExe, rErr := filepath.EvalSymlinks(exe)
+		if rErr == nil {
+			exe = realExe
+		}
+		dir := filepath.Dir(exe)
+		if filepath.Base(dir) == "bin" && filepath.Base(filepath.Dir(dir)) == ".agents" {
+			return filepath.Dir(filepath.Dir(dir))
+		}
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+func stateFilePath() string {
+	return filepath.Join(workspaceRoot, filepath.FromSlash(stateRelPath))
+}
+
+func lockFilePath() string {
+	return filepath.Join(filepath.Dir(stateFilePath()), "studio.lock")
+}
+
+func appendLog(level, msg string) {
+	logPath := filepath.Join(workspaceRoot, filepath.FromSlash(logRelPath))
+	_ = os.MkdirAll(filepath.Dir(logPath), 0755)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	ts := time.Now().Format("2006-01-02 15:04:05")
+	_, _ = fmt.Fprintf(f, "%s [%s] %s\n", ts, level, msg)
+}
+
+func acquireStartLock() func() {
+	lp := lockFilePath()
+	_ = os.MkdirAll(filepath.Dir(lp), 0755)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := os.OpenFile(lp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(lp) }
+		}
+		if info, sErr := os.Stat(lp); sErr == nil && time.Since(info.ModTime()) > 10*time.Second {
+			_ = os.Remove(lp)
+			continue
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return func() {}
+}
+
+func readState() (*studioState, error) {
+	raw, err := os.ReadFile(stateFilePath())
+	if err != nil {
+		return nil, err
+	}
+	var st studioState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func writeState(st *studioState) error {
+	p := stateFilePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// checkInstanceHealthy 深度验证旧实例是否真正可用：
+// 1. /__studio_health 返回 200 且 pid + token 与状态文件严格匹配（防端口被无关进程占用）；
+// 2. 首页 GET /?__studio_probe=1 返回 200 且响应体非空（防半死/损坏服务被持续复用）。
+func checkInstanceHealthy(st *studioState) (*healthResp, bool) {
+	if st == nil || st.URL == "" || st.Token == "" || st.PID <= 0 {
+		return nil, false
+	}
+	base := strings.TrimRight(st.URL, "/")
+	client := &http.Client{Timeout: 600 * time.Millisecond}
+
+	resp, err := client.Get(base + "/__studio_health")
+	if err != nil {
+		return nil, false
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var hr healthResp
+	if err := json.Unmarshal(raw, &hr); err != nil || !hr.OK || hr.PID != st.PID || hr.Token != st.Token {
+		return nil, false
+	}
+
+	pageResp, err := client.Get(base + "/?__studio_probe=1")
+	if err != nil {
+		return nil, false
+	}
+	pageBytes, _ := io.ReadAll(io.LimitReader(pageResp.Body, 256))
+	_ = pageResp.Body.Close()
+	if pageResp.StatusCode != http.StatusOK || len(pageBytes) == 0 {
+		return nil, false
+	}
+	return &hr, true
+}
+
+// cleanupBrokenInstance 清理已死、卡死或报错的旧实例（尝试优雅退出 -> 系统强杀残留 PID -> 删除坏状态文件）
+func cleanupBrokenInstance(st *studioState, reason string) {
+	if st != nil {
+		appendLog("WARN", fmt.Sprintf("cleaning up unhealthy studio instance (pid=%d, url=%s): %s", st.PID, st.URL, reason))
+		if st.URL != "" && st.Token != "" {
+			req, _ := http.NewRequest(http.MethodPost, strings.TrimRight(st.URL, "/")+"/__studio_shutdown?token="+st.Token, nil)
+			client := &http.Client{Timeout: 300 * time.Millisecond}
+			if resp, err := client.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+		if st.PID > 0 && st.PID != os.Getpid() {
+			terminatePID(st.PID)
+		}
+	}
+	_ = os.Remove(stateFilePath())
+}
+
+func runStart(args []string) int {
+	unlock := acquireStartLock()
+	defer unlock()
+
+	port := 0
+	idleSecs := defaultIdleMins * 60
+	closeGraceSecs := defaultCloseGraceSecs
+	tabStaleSecs := defaultTabStaleSecs
+	autoOpen := !agentMode
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--open":
+			autoOpen = true
+		case a == "--no-open":
+			autoOpen = false
+		case a == "--port" && i+1 < len(args):
+			i++
+			port, _ = strconv.Atoi(args[i])
+		case strings.HasPrefix(a, "--port="):
+			port, _ = strconv.Atoi(strings.TrimPrefix(a, "--port="))
+		case a == "--idle" && i+1 < len(args):
+			i++
+			if m, err := strconv.Atoi(args[i]); err == nil && m > 0 {
+				idleSecs = m * 60
+			}
+		case strings.HasPrefix(a, "--idle="):
+			if m, err := strconv.Atoi(strings.TrimPrefix(a, "--idle=")); err == nil && m > 0 {
+				idleSecs = m * 60
+			}
+		case a == "--idle-sec" && i+1 < len(args):
+			i++
+			if s, err := strconv.Atoi(args[i]); err == nil && s > 0 {
+				idleSecs = s
+			}
+		case strings.HasPrefix(a, "--idle-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--idle-sec=")); err == nil && s > 0 {
+				idleSecs = s
+			}
+		case a == "--close-grace-sec" && i+1 < len(args):
+			i++
+			if s, err := strconv.Atoi(args[i]); err == nil && s > 0 {
+				closeGraceSecs = s
+			}
+		case strings.HasPrefix(a, "--close-grace-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--close-grace-sec=")); err == nil && s > 0 {
+				closeGraceSecs = s
+			}
+		case a == "--tab-stale-sec" && i+1 < len(args):
+			i++
+			if s, err := strconv.Atoi(args[i]); err == nil && s > 0 {
+				tabStaleSecs = s
+			}
+		case strings.HasPrefix(a, "--tab-stale-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--tab-stale-sec=")); err == nil && s > 0 {
+				tabStaleSecs = s
+			}
+		}
+	}
+
+	// 先检测旧状态：正常可用直接复用（绝不多开进程）；异常/僵死/损坏则彻底清理后重开！
+	restartedBroken := false
+	if _, statErr := os.Stat(stateFilePath()); statErr == nil {
+		st, err := readState()
+		if err == nil {
+			if _, ok := checkInstanceHealthy(st); ok {
+				if autoOpen {
+					openBrowser(st.URL)
+				}
+				printStarted(st, true, false)
+				return 0
+			}
+			cleanupBrokenInstance(st, "health/page probe failed")
+			restartedBroken = true
+		} else {
+			cleanupBrokenInstance(nil, "corrupt state file: "+err.Error())
+			restartedBroken = true
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to locate studio binary: %v\n", err)
+		return 1
+	}
+
+	serveArgs := []string{
+		"--_serve",
+		fmt.Sprintf("--port=%d", port),
+		fmt.Sprintf("--idle-sec=%d", idleSecs),
+		fmt.Sprintf("--close-grace-sec=%d", closeGraceSecs),
+		fmt.Sprintf("--tab-stale-sec=%d", tabStaleSecs),
+	}
+	cmd := exec.Command(exe, serveArgs...)
+	cmd.Dir = workspaceRoot
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	detachProcess(cmd)
+
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to launch studio daemon: %v\n", err)
+		return 1
+	}
+	_ = cmd.Process.Release()
+
+	// 毫秒级轮询等待守护进程深度就绪（最多 5 秒）
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := readState(); err == nil {
+			if _, ok := checkInstanceHealthy(st); ok {
+				if autoOpen {
+					openBrowser(st.URL)
+				}
+				printStarted(st, false, restartedBroken)
+				return 0
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	fmt.Fprintln(os.Stderr, "studio daemon failed to become ready within 5s (see .agents/logs/studio.log)")
+	return 1
+}
+
+func printStarted(st *studioState, reused, restartedBroken bool) {
+	if agentMode {
+		stateLabel := "STARTED"
+		if reused {
+			stateLabel = "RUNNING"
+		} else if restartedBroken {
+			stateLabel = "RESTARTED"
+		}
+		fmt.Printf("[STUDIO_%s]\nURL=%s\nPID=%d\nIDLE_AUTO_EXIT_SECONDS=%d\nCLOSE_GRACE_SECONDS=%d\n", stateLabel, st.URL, st.PID, st.IdleSeconds, st.CloseGraceSecs)
+		return
+	}
+	if reused {
+		fmt.Printf("%s Studio 已在运行: %s（无操作 %d 秒 / 关页 %d 秒后自动退出）\n", appName, st.URL, st.IdleSeconds, st.CloseGraceSecs)
+	} else if restartedBroken {
+		fmt.Printf("%s Studio 检测到旧进程异常并已清理重启: %s（无操作 %d 秒 / 关页 %d 秒后自动退出）\n", appName, st.URL, st.IdleSeconds, st.CloseGraceSecs)
+	} else {
+		fmt.Printf("%s Studio 已后台启动: %s（无操作 %d 秒 / 关页 %d 秒后自动退出）\n", appName, st.URL, st.IdleSeconds, st.CloseGraceSecs)
+	}
+}
+
+func runStatus() int {
+	st, err := readState()
+	if err != nil {
+		_ = os.Remove(stateFilePath())
+		if agentMode {
+			fmt.Println("[STUDIO_STOPPED]")
+		} else {
+			fmt.Printf("%s Studio 当前未运行。\n", appName)
+		}
+		return 0
+	}
+	hr, ok := checkInstanceHealthy(st)
+	if !ok {
+		cleanupBrokenInstance(st, "status detected dead/unhealthy instance")
+		if agentMode {
+			fmt.Println("[STUDIO_STOPPED]")
+		} else {
+			fmt.Printf("%s Studio 当前未运行（已清理失效残留状态）。\n", appName)
+		}
+		return 0
+	}
+	if agentMode {
+		fmt.Printf("[STUDIO_RUNNING]\nURL=%s\nPID=%d\nACTIVE_TABS=%d\nIDLE_SINCE_SECONDS=%d\nIDLE_AUTO_EXIT_SECONDS=%d\nCLOSE_GRACE_SECONDS=%d\n", st.URL, st.PID, hr.ActiveTabs, hr.IdleSinceSec, st.IdleSeconds, st.CloseGraceSecs)
+	} else {
+		fmt.Printf("%s Studio 运行中: %s (PID %d，活跃标签 %d 个，已无操作 %d 秒)\n", appName, st.URL, st.PID, hr.ActiveTabs, hr.IdleSinceSec)
+	}
+	return 0
+}
+
+func runStop() int {
+	unlock := acquireStartLock()
+	defer unlock()
+
+	st, err := readState()
+	if err != nil {
+		_ = os.Remove(stateFilePath())
+		if agentMode {
+			fmt.Println("[STUDIO_STOPPED]")
+		} else {
+			fmt.Printf("%s Studio 当前未运行。\n", appName)
+		}
+		return 0
+	}
+	cleanupBrokenInstance(st, "manual stop")
+	if agentMode {
+		fmt.Println("[STUDIO_STOPPED]")
+	} else {
+		fmt.Printf("%s Studio 已停止。\n", appName)
+	}
+	return 0
+}
+
+func randomToken() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func runServeDaemon(args []string) int {
+	port := 0
+	idleSecs := defaultIdleMins * 60
+	closeGraceSecs := defaultCloseGraceSecs
+	tabStaleSecs := defaultTabStaleSecs
+
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--port="):
+			port, _ = strconv.Atoi(strings.TrimPrefix(a, "--port="))
+		case strings.HasPrefix(a, "--idle-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--idle-sec=")); err == nil && s > 0 {
+				idleSecs = s
+			}
+		case strings.HasPrefix(a, "--close-grace-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--close-grace-sec=")); err == nil && s > 0 {
+				closeGraceSecs = s
+			}
+		case strings.HasPrefix(a, "--tab-stale-sec="):
+			if s, err := strconv.Atoi(strings.TrimPrefix(a, "--tab-stale-sec=")); err == nil && s > 0 {
+				tabStaleSecs = s
+			}
+		}
+	}
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		if port != 0 {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+		}
+		if err != nil {
+			appendLog("ERROR", "listen failed: "+err.Error())
+			return 1
+		}
+	}
+	actualPort := ln.Addr().(*net.TCPAddr).Port
+	url := fmt.Sprintf("http://127.0.0.1:%d", actualPort)
+	token := randomToken()
+
+	webSub, err := fs.Sub(embeddedWebFS, "web")
+	if err != nil {
+		appendLog("ERROR", "embed sub fs failed: "+err.Error())
+		return 1
+	}
+
+	startedAt := time.Now()
+	var lastUserAction atomic.Int64
+	lastUserAction.Store(startedAt.UnixNano())
+	touchUserAction := func() { lastUserAction.Store(time.Now().UnixNano()) }
+
+	var (
+		tabMu           sync.Mutex
+		activeTabs      = map[string]time.Time{}
+		hadClient       = false
+		tabsBecameEmpty time.Time
+	)
+
+	recordPresence := func(tab string) {
+		if tab == "" {
+			tab = "default"
+		}
+		tabMu.Lock()
+		activeTabs[tab] = time.Now()
+		hadClient = true
+		tabsBecameEmpty = time.Time{}
+		tabMu.Unlock()
+	}
+
+	recordLeave := func(tab string) {
+		if tab == "" {
+			tab = "default"
+		}
+		tabMu.Lock()
+		delete(activeTabs, tab)
+		if hadClient && len(activeTabs) == 0 && tabsBecameEmpty.IsZero() {
+			tabsBecameEmpty = time.Now()
+		}
+		tabMu.Unlock()
+	}
+
+	tabStaleTTL := time.Duration(tabStaleSecs) * time.Second
+	pruneAndInspectTabs := func() (activeCount int, clientSeen bool, emptySince time.Time) {
+		now := time.Now()
+		tabMu.Lock()
+		for k, seenAt := range activeTabs {
+			if now.Sub(seenAt) > tabStaleTTL {
+				delete(activeTabs, k)
+			}
+		}
+		if hadClient && len(activeTabs) == 0 && tabsBecameEmpty.IsZero() {
+			tabsBecameEmpty = now
+		}
+		activeCount = len(activeTabs)
+		clientSeen = hadClient
+		emptySince = tabsBecameEmpty
+		tabMu.Unlock()
+		return
+	}
+
+	shutdownCh := make(chan string, 1)
+	triggerShutdown := func(reason string) {
+		select {
+		case shutdownCh <- reason:
+		default:
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/__studio_health", func(w http.ResponseWriter, r *http.Request) {
+		activeCnt, _, _ := pruneAndInspectTabs()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(healthResp{
+			OK:           true,
+			PID:          os.Getpid(),
+			Token:        token,
+			ActiveTabs:   activeCnt,
+			IdleSinceSec: int64(time.Since(time.Unix(0, lastUserAction.Load())).Seconds()),
+		})
+	})
+	// 仅维持页面存活，不刷新 lastUserAction（挂机开着网页满 30 分钟依然自动关闭）
+	mux.HandleFunc("/__studio_presence", func(w http.ResponseWriter, r *http.Request) {
+		recordPresence(r.URL.Query().Get("tab"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// 真实用户操作（鼠标/键盘/滚轮/iframe 交互），同时刷新标签存活与 lastUserAction
+	mux.HandleFunc("/__studio_activity", func(w http.ResponseWriter, r *http.Request) {
+		recordPresence(r.URL.Query().Get("tab"))
+		touchUserAction()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// 标签页关闭立即上报
+	mux.HandleFunc("/__studio_leave", func(w http.ResponseWriter, r *http.Request) {
+		recordLeave(r.URL.Query().Get("tab"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/__studio_shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Query().Get("token") != token {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("bye"))
+		triggerShutdown("manual stop")
+	})
+
+	fileServer := http.FileServer(http.FS(webSub))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		isProbe := r.URL.Query().Get("__studio_probe") == "1"
+		if !isProbe {
+			touchUserAction()
+		}
+		cleanPath := strings.TrimPrefix(filepath.ToSlash(r.URL.Path), "/")
+		if cleanPath == "" || strings.HasSuffix(cleanPath, "/") {
+			cleanPath += "index.html"
+		}
+		if strings.HasSuffix(strings.ToLower(cleanPath), ".html") {
+			if raw, rErr := fs.ReadFile(webSub, cleanPath); rErr == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = w.Write(injectMonitor(raw))
+				return
+			}
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+
+	srv := &http.Server{Handler: mux}
+	st := &studioState{
+		PID:            os.Getpid(),
+		Port:           actualPort,
+		URL:            url,
+		Token:          token,
+		StartedAt:      startedAt.Format("2006-01-02 15:04:05"),
+		IdleSeconds:    idleSecs,
+		CloseGraceSecs: closeGraceSecs,
+	}
+	if err := writeState(st); err != nil {
+		appendLog("ERROR", "write state failed: "+err.Error())
+		return 1
+	}
+	appendLog("INFO", fmt.Sprintf("studio listening on %s (idle=%ds, closeGrace=%ds)", url, idleSecs, closeGraceSecs))
+
+	// 双阶段自动退出巡检协程：
+	// 1. 无操作红线：即使网页一直开着，连续无真实用户操作 >= idleTimeout（默认 30 分钟）立即退出；
+	// 2. 关页快退红线：全部网页关闭（或浏览器崩溃失联）后持续 >= closeGrace（默认 45 秒，< 1 分钟）立即退出；
+	// 3. 无人访问兜底：启动后一直没有任何网页打开，超过 max(closeGrace, 60s) 自动退出（单测若设 closeGrace < 60s 则跟随 closeGrace）。
+	idleTimeout := time.Duration(idleSecs) * time.Second
+	closeGrace := time.Duration(closeGraceSecs) * time.Second
+	checkEvery := closeGrace / 4
+	if idleTimeout/4 < checkEvery {
+		checkEvery = idleTimeout / 4
+	}
+	if checkEvery > 5*time.Second {
+		checkEvery = 5 * time.Second
+	}
+	if checkEvery < 150*time.Millisecond {
+		checkEvery = 150 * time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(checkEvery)
+		defer ticker.Stop()
+		for range ticker.C {
+			if time.Since(time.Unix(0, lastUserAction.Load())) >= idleTimeout {
+				triggerShutdown(fmt.Sprintf("user inactivity timeout (%ds)", idleSecs))
+				return
+			}
+			activeCnt, clientSeen, emptySince := pruneAndInspectTabs()
+			if clientSeen {
+				if activeCnt == 0 && !emptySince.IsZero() && time.Since(emptySince) >= closeGrace {
+					triggerShutdown(fmt.Sprintf("all browser tabs closed for %ds", closeGraceSecs))
+					return
+				}
+			} else if time.Since(startedAt) >= closeGrace && time.Since(time.Unix(0, lastUserAction.Load())) >= closeGrace {
+				triggerShutdown(fmt.Sprintf("no browser opened within %ds", closeGraceSecs))
+				return
+			}
+		}
+	}()
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			appendLog("ERROR", "http serve error: "+err.Error())
+			triggerShutdown("serve error")
+		}
+	}()
+
+	reason := <-shutdownCh
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	if cur, err := readState(); err == nil && cur.Token == token {
+		_ = os.Remove(stateFilePath())
+	}
+	appendLog("INFO", "studio exited cleanly: "+reason)
+	return 0
+}
+
+func injectMonitor(raw []byte) []byte {
+	idx := bytes.LastIndex(bytes.ToLower(raw), []byte("</body>"))
+	if idx < 0 {
+		return append(raw, []byte(monitorSnippet)...)
+	}
+	out := make([]byte, 0, len(raw)+len(monitorSnippet))
+	out = append(out, raw[:idx]...)
+	out = append(out, []byte(monitorSnippet)...)
+	out = append(out, raw[idx:]...)
+	return out
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", "", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
+}
+
+func printHelp() {
+	fmt.Printf(`%s Studio v%s — 本地静态预览后台服务（智能双阶段自动退出 + 异常自愈）
+
+用法:
+  start [--port <端口>] [--idle <分钟>] [--open|--no-open]   后台启动本地预览服务并立即返回 URL（已有健康实例自动复用，坏实例自动清理重启）
+  status                                                     查看服务运行状态、活跃标签数与无操作时长
+  stop                                                       立即停止后台预览服务
+  --version                                                  查看版本信息
+
+自动退出策略（无需手动关闭）:
+  - 页面打开状态下：连续 %d 分钟无真实鼠标/键盘/滚动操作后自动退出；
+  - 页面全部关闭后：1 分钟内（默认 45 秒）自动退出并释放资源。
+`, appName, appVersion, defaultIdleMins)
+}

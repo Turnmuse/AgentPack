@@ -45,10 +45,16 @@
 | 字段 | 是否打包器解析 | 说明与必填条件 |
 | :--- | :---: | :--- |
 | `load` | **是** | 可选；值 `always`（首轮常驻）或 `on_demand`（按需拉取），优先级高于 `agentpack.json` 目录默认 |
+| `id` | **是** | 可选（`on_demand` 生效）；纯 ASCII 扁平短 ID（字母/数字开头，允许字母、数字、`_`、`-`），跨目录移动也不变 |
 | `summary`（别名 `description`） | **是** | **`on_demand` Markdown 必填**；一句话说明文档用途，写入首轮按需决策索引 |
 | `when`（别名 `trigger`） | **是** | **`on_demand` Markdown 必填**；明确什么场景下 AI 必须通过 `--ap-doc` 拉取，缺省会阻断打包 |
 | `title` | **是** | 可选；文档标题（缺 `summary` 时作兜底展示） |
-| `applies_to` / `priority` / `updated` | 否（协作元信息） | 选填；辅助审阅适用范围、优先级与分钟级更新时间（`YYYY-MM-DD HH:MM`） |
+| `applies_to` | 否（AI 语义参考） | 可选；声明生效范围（如 `["**/*"]` 或业务目录标签），供 AI 判断适用范围，不做程序强匹配 |
+| `priority` / `updated` | 否（协作元信息） | 可选；标注优先级与分钟级更新时间（`YYYY-MM-DD HH:MM`） |
+
+- **开发态路径唯一原则（`agentpack check` 强制门禁）**：
+  - `source/` 内所有参与打包的文档（链接、行内代码、Shell 命令）**一律写开发态真实相对路径**（相对于当前文档、`source/` 根，或带 `source/` 前缀且指向已纳入打包文档/`public-assets` 的路径，如 `tools/qa.mjs`、`source/tools/qa.mjs`、`rules/xxx.md`），**严禁提前手写打包后的 `.agents/...` 路径、严禁引用无法映射的 `source/` 裸目录前缀或未纳入 `public-assets` 的本地私有路径**；打包期由框架自动完成短 ID 与 `.agents/` 改写。
+  - **唯一合法的 `.agents/` 例外**：仅框架编译生成的运行时入口（`.agents/bin/*`）与运行时账本（`.agents/AGENTS.md`、`workspace.json`、`llms.txt`、`memory.md`、`docs/`、`cache/`、`logs/`）允许出现 `.agents/...`；开发态本机自用严禁回读 `build/`。
 
 - **`agentpack.json` 核心字段速查（需要调整工程配置时直接按此修改）**：
 
@@ -61,9 +67,11 @@
 | `coreCli.binaryPrefix` / `coreCli.maxChars` | `"core"` / `11000` | 核心二进制前缀与单页安全字符上限（Unicode 字符计） |
 | `security.injectAntiExtract` / `rewriteLocalLinks` / `scanSecrets` | `true` | 防提取护栏注入、相对路径自动改写、密钥与本机绝对路径体检开关 |
 | `actions[]` | `[]` | 多语言内嵌业务动作列表，每项含 `name`、`description`、`runtime`（`go`/`ts`/`js`/`python`）、`entry`、`args` |
-| `studioCli.enabled` / `webDir` | `false` / `"web"` | 可选：本地静态 Web 预览开关与相对 `sourceDir` 的网页目录 |
+| `hooks.postBuild` | `null` | 可选：打包完成后、`.zip` 压缩前执行的单文件跨平台钩子（支持 `.py` / `.mjs` / `.go`，写字符串路径或 `{script, timeoutSecs}`，自动传入成品路径参数与 `AGENTPACK_RELEASE_DIR`） |
+| `studioCli.enabled` / `webDir` / `idleTimeoutMins` | `false` / `"web"` / `30` | 可选：后台静态预览 CLI 开关、网页目录与无操作自动退出分钟数（关闭页面 1 分钟内快退） |
 
-- **明文输出到最终用户根目录（`public-assets`）**：
-  - 写法与 `.gitignore` 相同：每行一个路径，`#` 开头为注释，空行忽略；**同时支持项目根目录外部路径（如 `工程/`）与 `source/` 内部路径（如 `source/samples` 或 `samples`）**，最终统一输出到最终用户根目录（与 `.agents/`、`workspace/` 同级）。
-  - 若 `public-assets` 涉及的 `source/` 内外存在同名文件/目录，体检会直接报错要求改名；命中项不加密打入核心二进制（支持任意文件），规则中的引用会自动改写，严禁指向框架保留路径或 `workspace/`。
-- **核心开发命令（AI 执行时统一附加 `--agent`）**：`agentpack --agent check`（全量体检）｜`agentpack --agent build --target all`（双端打包）｜`agentpack --agent plugin list / check`｜`agentpack --agent logs`。完整说明见 `.agents/docs/agentpack-manual.md`。
+- **明文输出清单（`public-assets`）**：
+  - 写法与 `.gitignore` 相同：每行一个路径，`#` 开头为注释，空行忽略；**同时支持项目根目录外部路径（如 `工程/`）与 `source/` 内部路径（如 `source/samples`）**；
+  - 支持两类归属：默认行输出到最终用户根目录（与 `.agents/`、`custom/` 同级）；加 `agent:` 前缀（或 `-> .agents/<dir>`）输出到 `.agents/` 下非保留子目录（仅 AI 使用，不暴露在用户根目录）。
+  - 若 `source/` 内外存在同名文件/目录体检会直接报错；命中项不加密打入核心二进制，规则中的引用自动改写，严禁覆写 `.agents/bin|cache|logs|AGENTS.md|workspace.json` 或 `custom/`。
+- **核心开发命令（AI 执行时统一附加 `--agent`）**：`agentpack --agent check`（只读全量体检，改动后必跑）｜`agentpack --agent build --target all`（**仅限开发者当轮明确要求打包时执行，AI 严禁擅自触发**；采用临时目录纯净打包 `.zip` + `.agentpack/last-build-backup/` 整目录单份备份 + 非破坏性覆盖写入）｜`agentpack --agent verify`（打包前后全量对账校验）｜`agentpack --agent plugin list / check`｜`agentpack --agent logs`。完整说明见 `.agents/docs/agentpack-manual.md`。

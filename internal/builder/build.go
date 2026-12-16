@@ -2,11 +2,13 @@ package builder
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +28,7 @@ type Options struct {
 type Result struct {
 	ReleaseDir string
 	ZipPath    string
+	BackupDir  string
 	BuildKey   string
 	Stats      payload.Stats
 	BuiltFiles []string
@@ -63,12 +66,19 @@ func Build(projectDir string, opts Options) (*Result, error) {
 
 	buildTime := time.Now().Format("2006-01-02 15:04:05")
 	buildBaseDir := filepath.Join(projectDir, cfg.ReleaseDir)
-	pkgName := fmt.Sprintf("%s-v%s", cfg.Name, cfg.Version)
+	pkgName := cfg.PackageDirName()
 	releaseDir := filepath.Join(buildBaseDir, pkgName)
-	if err := os.RemoveAll(releaseDir); err != nil {
+	if err := os.MkdirAll(buildBaseDir, 0755); err != nil {
 		return nil, err
 	}
-	binDir := filepath.Join(releaseDir, ".agents", "bin")
+	// 1. 先在同盘建立干净临时目录完成全部构建，中途报错自动清理，原成品目录零损伤
+	stagingDir, err := os.MkdirTemp(buildBaseDir, ".staging-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stagingDir)
+
+	binDir := filepath.Join(stagingDir, ".agents", "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		return nil, err
 	}
@@ -182,27 +192,37 @@ func Build(projectDir string, opts Options) (*Result, error) {
 		builtFiles = append(builtFiles, filepath.ToSlash(filepath.Join(".agents", "bin", outName)))
 	}
 
-	// 2. 检测 Web 静态目录（供后续 studio CLI 扩展使用）
+	// 2. 编译后台预览服务 CLI（studio -> release/.agents/bin/，仅当 studioCli.enabled 且 source/<webDir>/index.html 存在）
 	hasWebDir := false
 	if cfg.StudioCLI.Enabled {
-		webIndex := filepath.Join(projectDir, cfg.SourceDir, cfg.StudioCLI.WebDir, "index.html")
-		if _, err := os.Stat(webIndex); err == nil {
-			hasWebDir = true
+		webDirName := strings.TrimSpace(cfg.StudioCLI.WebDir)
+		if webDirName == "" {
+			webDirName = "web"
 		}
+		webSrcRoot := filepath.Join(projectDir, cfg.SourceDir, filepath.FromSlash(webDirName))
+		if _, err := os.Stat(filepath.Join(webSrcRoot, "index.html")); err != nil {
+			return nil, fmt.Errorf("已启用 studioCli，但未找到静态网页入口 %s: %w", filepath.Join(webSrcRoot, "index.html"), err)
+		}
+		hasWebDir = true
+		studioFiles, sErr := buildStudioCLI(cfg, webSrcRoot, targets, binDir, buildTime)
+		if sErr != nil {
+			return nil, fmt.Errorf("构建 studio 预览服务失败: %w", sErr)
+		}
+		builtFiles = append(builtFiles, studioFiles...)
 	}
 
-	// 3. 写入全英文受管入口 AGENTS.md + CLAUDE.md + .agents/AGENTS.md + .agents/workspace.json + 使用手册
-	if err := os.WriteFile(filepath.Join(releaseDir, "AGENTS.md"), []byte(rootAgentsTpl.ManagedBlock+"\n"), 0644); err != nil {
+	// 3. 写入全英文受管入口 AGENTS.md + CLAUDE.md + .agents/AGENTS.md + .agents/workspace.json + 使用手册（全部写入临时目录）
+	if err := os.WriteFile(filepath.Join(stagingDir, "AGENTS.md"), []byte(rootAgentsTpl.ManagedBlock+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	builtFiles = append(builtFiles, "AGENTS.md")
 
-	if err := os.WriteFile(filepath.Join(releaseDir, "CLAUDE.md"), []byte(rootClaudeTpl.ManagedBlock+"\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stagingDir, "CLAUDE.md"), []byte(rootClaudeTpl.ManagedBlock+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	builtFiles = append(builtFiles, "CLAUDE.md")
 
-	if err := os.WriteFile(filepath.Join(releaseDir, ".agents", "AGENTS.md"), []byte(dotAgentsTpl.ManagedBlock+"\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stagingDir, ".agents", "AGENTS.md"), []byte(dotAgentsTpl.ManagedBlock+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	builtFiles = append(builtFiles, ".agents/AGENTS.md")
@@ -211,12 +231,12 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(releaseDir, ".agents", "workspace.json"), []byte(wsTpl.ManagedBlock+"\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stagingDir, ".agents", "workspace.json"), []byte(wsTpl.ManagedBlock+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	builtFiles = append(builtFiles, ".agents/workspace.json")
 
-	docsDir := filepath.Join(releaseDir, ".agents", "docs")
+	docsDir := filepath.Join(stagingDir, ".agents", "docs")
 	if err := os.MkdirAll(docsDir, 0755); err != nil {
 		return nil, err
 	}
@@ -225,13 +245,13 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 	builtFiles = append(builtFiles, ".agents/docs/agentpack-manual.md")
 
-	// 3b. 打包期预生成扁平极简的用户工作目录（仅 workspace/AGENTS.user.md）与 .agents/ 台账骨架
+	// 3b. 打包期预生成极简的用户个人定制区（custom/AGENTS.user.md）与 .agents/ 台账骨架
 	for _, tf := range initFiles {
 		rel := filepath.ToSlash(strings.TrimPrefix(tf.RelPath, "/"))
 		if plugin.IsReservedPath(rel) || filepath.Base(rel) == ".keep" {
 			continue
 		}
-		dest := filepath.Join(releaseDir, filepath.FromSlash(rel))
+		dest := filepath.Join(stagingDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			return nil, err
 		}
@@ -244,8 +264,8 @@ func Build(projectDir string, opts Options) (*Result, error) {
 		builtFiles = append(builtFiles, rel)
 	}
 
-	// 3b2. 复制 public-assets.json 中声明的明文资产到最终用户根目录（与 workspace/ 同级）
-	if copiedPub, err := copyPublicAssets(projectDir, cfg, publicAssets, releaseDir); err != nil {
+	// 3b2. 复制 public-assets 中声明的明文资产到临时成品目录
+	if copiedPub, err := copyPublicAssets(projectDir, cfg, publicAssets, stagingDir); err != nil {
 		return nil, err
 	} else {
 		builtFiles = append(builtFiles, copiedPub...)
@@ -256,20 +276,53 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(releaseDir, "README.md"), []byte(userReadme), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stagingDir, "README.md"), []byte(userReadme), 0644); err != nil {
 		return nil, err
 	}
 	builtFiles = append(builtFiles, "README.md")
 
-	// 4. 递归打包成品 zip（统一输出至 build/<name>-v<version>.zip，保留 .agents/bin/ 下 Unix 二进制可执行权限位）
-	zipPath := filepath.Join(buildBaseDir, pkgName+".zip")
-	if err := createReleaseZip(releaseDir, zipPath); err != nil {
+	// 3d. 执行开发者可选配置的打包后置钩子（hooks.postBuild），此时临时成品目录已齐备、尚未压缩 .zip，钩子新建的目录/文件将自动打入成品包
+	if err := runPostBuildHook(projectDir, cfg, stagingDir, buildKey); err != nil {
 		return nil, err
+	}
+	// 3e. 自动记录钩子在成品根目录新生成的顶层条目（写入 .agents/workspace.json 的 packagedRoots，保持零业务配置且避免 core 误报非空老项目）
+	if cfg.Hooks.PostBuild != nil && cfg.Hooks.PostBuild.Script != "" {
+		if err := syncPostBuildPackagedRoots(stagingDir, publicAssets); err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. 直接从干净临时目录打包成品 zip（100% 纯净，绝不混入现有目录中的本地用户文件，先写 .tmp 再原子替换）
+	zipPath := filepath.Join(buildBaseDir, pkgName+".zip")
+	tmpZipPath := zipPath + ".tmp"
+	if err := createReleaseZip(stagingDir, tmpZipPath); err != nil {
+		_ = os.Remove(tmpZipPath)
+		return nil, err
+	}
+	if err := os.Rename(tmpZipPath, zipPath); err != nil {
+		_ = os.Remove(tmpZipPath)
+		return nil, err
+	}
+
+	// 5. 若成品目录已存在，先将整个旧目录备份至 .agentpack/last-build-backup（最多保留 1 份）
+	backupDir := ""
+	if st, statErr := os.Stat(releaseDir); statErr == nil && st.IsDir() {
+		bDir, bErr := backupExistingReleaseDir(projectDir, releaseDir)
+		if bErr != nil {
+			return nil, fmt.Errorf("备份旧成品目录失败: %w", bErr)
+		}
+		backupDir = bDir
+	}
+
+	// 6. 将临时目录中的新文件逐个移动覆盖到成品目录（不清空、不删除任何原有用户本地文件）
+	if err := overlayMoveDir(stagingDir, releaseDir); err != nil {
+		return nil, fmt.Errorf("覆盖写入成品目录失败: %w", err)
 	}
 
 	return &Result{
 		ReleaseDir: releaseDir,
 		ZipPath:    zipPath,
+		BackupDir:  backupDir,
 		BuildKey:   buildKey,
 		Stats:      bundle.Stats,
 		BuiltFiles: builtFiles,
@@ -366,6 +419,124 @@ func buildUniversalMacCore(projectDir, coreSrcDir, outPath string, actions []con
 	return nil
 }
 
+func buildStudioCLI(cfg *config.Config, webSrcRoot string, targets []buildTarget, binDir, buildTime string) ([]string, error) {
+	studioSrcDir, err := os.MkdirTemp("", "agentpack-studio-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(studioSrcDir)
+
+	if err := os.WriteFile(filepath.Join(studioSrcDir, "go.mod"), []byte("module studiocli\n\ngo 1.22\n"), 0644); err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSpace(cfg.StudioCLI.BinaryPrefix)
+	if prefix == "" {
+		prefix = "studio"
+	}
+	idleMins := cfg.StudioCLI.IdleTimeoutMins
+	if idleMins <= 0 {
+		idleMins = 30
+	}
+	cfgCode := generateStudioConfigGo(cfg.Name, cfg.Version, buildTime, prefix, idleMins)
+	if err := os.WriteFile(filepath.Join(studioSrcDir, "config_gen.go"), []byte(cfgCode), 0644); err != nil {
+		return nil, err
+	}
+
+	for _, pair := range []struct {
+		tmpl string
+		dest string
+	}{
+		{"main.go.tmpl", "main.go"},
+		{"daemon_unix.go.tmpl", "daemon_unix.go"},
+		{"daemon_windows.go.tmpl", "daemon_windows.go"},
+		{"console_unix.go.tmpl", "console_unix.go"},
+		{"console_windows.go.tmpl", "console_windows.go"},
+	} {
+		raw, rErr := readStudioSrcTemplate(pair.tmpl)
+		if rErr != nil {
+			return nil, fmt.Errorf("读取 studio 模板 %s 失败: %w", pair.tmpl, rErr)
+		}
+		if err := os.WriteFile(filepath.Join(studioSrcDir, pair.dest), raw, 0644); err != nil {
+			return nil, err
+		}
+	}
+
+	embedWebDir := filepath.Join(studioSrcDir, "web")
+	if err := copyDirPlain(webSrcRoot, embedWebDir); err != nil {
+		return nil, fmt.Errorf("拷贝静态 Web 目录失败: %w", err)
+	}
+
+	var built []string
+	for _, t := range targets {
+		outName := prefix + t.suffix
+		outPath := filepath.Join(binDir, outName)
+		if t.universalMac {
+			if err := buildUniversalMacSimple(studioSrcDir, outPath); err != nil {
+				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
+			}
+		} else {
+			if err := compileGoBinary(studioSrcDir, outPath, t.goos, t.goarch); err != nil {
+				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
+			}
+		}
+		built = append(built, filepath.ToSlash(filepath.Join(".agents", "bin", outName)))
+	}
+	return built, nil
+}
+
+func buildUniversalMacSimple(srcDir, outPath string) error {
+	tmpDir, err := os.MkdirTemp("", "agentpack-studio-univ-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var slices []string
+	for _, arch := range []string{"arm64", "amd64"} {
+		archOut := filepath.Join(tmpDir, "bin-"+arch)
+		if err := compileGoBinary(srcDir, archOut, "darwin", arch); err != nil {
+			return err
+		}
+		slices = append(slices, archOut)
+	}
+	cmd := exec.Command("lipo", "-create", "-output", outPath, slices[0], slices[1])
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("lipo 合并 studio Universal Binary 失败: %v\n%s", err, string(out))
+	}
+	_ = os.Chmod(outPath, 0755)
+	return nil
+}
+
+func copyDirPlain(srcDir, dstDir string) error {
+	return filepath.WalkDir(srcDir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Name() == ".DS_Store" || d.Name() == "Thumbs.db" {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		target := dstDir
+		if rel != "." {
+			target = filepath.Join(dstDir, rel)
+		}
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0644)
+	})
+}
+
 // buildEndUserTemplateVars 根据编译期切分出的真实页数（chunkCount）与构建密钥（buildKey），生成确定性的单页或多页并行加载指令
 func buildEndUserTemplateVars(cfg *config.Config, targets []buildTarget, buildKey string, chunkCount int) map[string]string {
 	if chunkCount < 1 {
@@ -448,6 +619,63 @@ func compileGoBinary(srcDir, outPath, goos, goarch string) error {
 		_ = os.Chmod(outPath, 0755)
 	}
 	return nil
+}
+
+// syncPostBuildPackagedRoots 将 hooks.postBuild 在成品根目录创建的合法顶层条目写入 .agents/workspace.json，
+// 保持 agentpack.json 零业务字段，同时避免 core --ap-status 把钩子创建的目录误判为外部非空项目。
+func syncPostBuildPackagedRoots(releaseDir string, publicAssets []config.ResolvedPublicAsset) error {
+	wsPath := filepath.Join(releaseDir, ".agents", "workspace.json")
+	raw, err := os.ReadFile(wsPath)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+
+	known := map[string]bool{
+		"agents.md": true, "claude.md": true, "readme.md": true,
+		".agents": true, ".agentpack": true, ".ds_store": true,
+		"thumbs.db": true, "desktop.ini": true, "custom": true, "workspace": true,
+	}
+	if cd, ok := doc["customDir"].(string); ok && strings.TrimSpace(cd) != "" {
+		top := strings.SplitN(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(cd)), "./"), "/", 2)[0]
+		known[strings.ToLower(top)] = true
+	}
+	for _, pub := range publicAssets {
+		if pub.AgentOnly {
+			continue
+		}
+		top := strings.SplitN(filepath.ToSlash(pub.To), "/", 2)[0]
+		if top != "" {
+			known[strings.ToLower(top)] = true
+		}
+	}
+
+	entries, err := os.ReadDir(releaseDir)
+	if err != nil {
+		return err
+	}
+	var extras []string
+	for _, e := range entries {
+		name := e.Name()
+		lower := strings.ToLower(name)
+		if known[lower] || strings.HasPrefix(lower, "core-") || strings.HasPrefix(lower, "studio-") {
+			continue
+		}
+		extras = append(extras, name)
+	}
+	if len(extras) == 0 {
+		return nil
+	}
+	sort.Strings(extras)
+	doc["packagedRoots"] = extras
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(wsPath, append(out, '\n'), 0644)
 }
 
 func createReleaseZip(releaseDir, zipPath string) error {

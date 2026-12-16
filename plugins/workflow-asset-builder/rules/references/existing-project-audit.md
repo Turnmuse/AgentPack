@@ -32,7 +32,7 @@ When optimizing an **existing** project:
 2. **Do NOT force strict `docs/rules/` renaming on old projects** unless the user explicitly asks for a full directory reorganization.
 3. Instead, **overlay the missing control layers in place**:
    - **In standalone bare folders**: Root `AGENTS.md` (pointing directly to actual paths), root `llms.txt`, non-destructive YAML `frontmatter`, optional `INDEX.md`, `.agents/memory.md`, and lightweight `scripts/` checks.
-   - **Inside an AgentPack managed workspace** (has `<!-- AGENTPACK:MANAGED:START -->` or `.agents/AGENTS.md`): **NEVER modify `AGENTPACK:MANAGED` blocks** in `AGENTS.md` / `CLAUDE.md` / `.agents/AGENTS.md` (append outside markers only if needed); register all existing project files into `.agents/llms.txt` and `.agents/docs/INDEX.md` (never create duplicate root `llms.txt`); bind or sync `.agents/workspace.json` `workspaceDir` to the user's actual working folder without forcing multi-level subfolders.
+   - **Inside an AgentPack managed workspace** (has `<!-- AGENTPACK:MANAGED:START -->` or `.agents/AGENTS.md`): **NEVER modify `AGENTPACK:MANAGED` blocks** in `AGENTS.md` / `CLAUDE.md` / `.agents/AGENTS.md` (append outside markers only if needed); register all existing project files into `.agents/llms.txt` and `.agents/docs/INDEX.md` (never create duplicate root `llms.txt`); keep `.agents/workspace.json` `customDir` synced to the user's personal customization zone without forcing multi-level subfolders.
 
 ---
 

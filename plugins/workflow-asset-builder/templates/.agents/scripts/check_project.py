@@ -2,7 +2,7 @@
 """
 项目规范自动体检脚本（零外部依赖，仅使用 Python 标准库）
 
-适配 AgentPack 两区分离布局（.agents/ AI 自治区 + source/ 或 workspace/ 人工区），
+适配 AgentPack 两区分离布局（.agents/ AI 自治区 + source/ 或 custom/ 人工区），
 同时向后兼容传统根目录布局：
 1. 检查根目录 `AGENTS.md` 是否存在且保持精简（≤ 300 行）；
 2. 检查 `.agents/llms.txt`（或根目录 `llms.txt`）双向一致性（零死链 + 无漏登记文档）；
@@ -30,7 +30,7 @@ def resolve_project_root() -> Path:
 
 
 PROJECT_ROOT = resolve_project_root()
-SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "工作区", "workspace", "release", "dist", "bin", "cache", "logs"}
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "工作区", "custom", "workspace", "release", "dist", "bin", "cache", "logs"}
 TEXT_SUFFIXES = {".md", ".txt", ".py", ".json", ".yaml", ".yml", ".toml"}
 CONFLICT_PATTERNS = ("<" * 7, "=" * 7, ">" * 7)
 REQUIRED_FM_KEYS = ("title:", "applies_to:", "priority:", "updated:")

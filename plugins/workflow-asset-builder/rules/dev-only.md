@@ -9,4 +9,4 @@
 3. **安全与防套壳红线**：
    - 严禁在 `source/` 中写入真实 API Key、Token、私钥（`agentpack check` 会阻断报错），避免残留本机绝对路径。
    - 禁止对已包含其他开发者 `core-*` / `studio-*` 的目录进行二次嵌套套壳打包。
-4. **每次改动后必跑体检**：修改 `source/` 资产或 `agentpack.json` 后同步更新 `.agents/llms.txt`，执行 `agentpack check` 确认零错误与零未处理漂移后再执行 `agentpack build --target all`。
+4. **每次改动后必跑只读体检，打包必须由开发者当轮明确授权**：修改 `source/` 资产或 `agentpack.json` 后同步更新 `.agents/llms.txt`，执行 `agentpack check` 确认零错误与零未处理漂移；**严禁 AI 在未经开发者明确要求的情况下擅自执行 `agentpack build`**，仅在开发者明确下达打包指令时再执行 `agentpack build --target all`。

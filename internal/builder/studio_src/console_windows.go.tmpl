@@ -1,0 +1,12 @@
+//go:build windows
+
+package main
+
+import "syscall"
+
+func initConsole() {
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	if setCP := kernel32.NewProc("SetConsoleOutputCP"); setCP.Find() == nil {
+		_, _, _ = setCP.Call(uintptr(65001))
+	}
+}

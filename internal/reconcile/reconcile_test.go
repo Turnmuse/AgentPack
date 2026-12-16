@@ -62,3 +62,49 @@ func TestManagedPreservesOutsideContentAndDriftChecksSource(t *testing.T) {
 		t.Errorf("expected LLMS_DRIFT to detect unregistered source/rules/new.md, got: %+v", rep2.ActionItems())
 	}
 }
+
+func TestConflictCheckWhitelistAndPublicAssets(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("whitelist-test")
+	cfg.CheckWhitelist = []string{"custom-scripts"}
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	_ = os.MkdirAll(filepath.Join(tmp, "source"), 0755)
+	_ = os.MkdirAll(filepath.Join(tmp, ".agents"), 0755)
+
+	// 1. 非白名单目录（如 _references/）包含分割线/冲突标记，不应被误报
+	refDir := filepath.Join(tmp, "_references", "repos", "hyperframes")
+	_ = os.MkdirAll(refDir, 0755)
+	_ = os.WriteFile(filepath.Join(refDir, "shaders.THIRD-PARTY-LICENSES.txt"), []byte("=======\nMIT License\n"), 0644)
+
+	if findings := checkGitConflictMarkers(tmp); len(findings) != 0 {
+		t.Fatalf("expected non-whitelisted _references/ to be ignored, got: %+v", findings)
+	}
+
+	// 2. public-assets 声明的目录自动进入白名单，若含冲突标记必须拦截
+	sharedDir := filepath.Join(tmp, "shared-assets")
+	_ = os.MkdirAll(sharedDir, 0755)
+	_ = os.WriteFile(filepath.Join(sharedDir, "license.txt"), []byte("<<<<<<< HEAD\nfoo\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, "public-assets"), []byte("shared-assets/\n"), 0644)
+
+	// 3. agentpack.json checkWhitelist 声明的目录也必须扫描
+	customDir := filepath.Join(tmp, "custom-scripts")
+	_ = os.MkdirAll(customDir, 0755)
+	_ = os.WriteFile(filepath.Join(customDir, "helper.py"), []byte(">>>>>>> main\n"), 0644)
+
+	findings := checkGitConflictMarkers(tmp)
+	foundPublic := false
+	foundCustom := false
+	for _, f := range findings {
+		if f.Code == "GIT_CONFLICT_MARKER" && f.Path == "shared-assets/license.txt" {
+			foundPublic = true
+		}
+		if f.Code == "GIT_CONFLICT_MARKER" && f.Path == "custom-scripts/helper.py" {
+			foundCustom = true
+		}
+	}
+	if !foundPublic || !foundCustom {
+		t.Fatalf("expected both public-assets and checkWhitelist conflicts to be caught, got: %+v", findings)
+	}
+}

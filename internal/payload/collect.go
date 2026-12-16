@@ -26,6 +26,8 @@ const (
 
 // DocMeta 记录 source/ 下单篇文档的分层元数据与被引用状态
 type DocMeta struct {
+	ID           string // 仅 on_demand 文档分配的跨版本稳定扁平短 ID（如 "brief-3p8q" / "d-7k9m2x" 或 frontmatter 显式 id）
+	ExplicitID   string // frontmatter 中显式声明的 id 值（用于校验与跨目录重构锁定）
 	RelPath      string
 	IsMarkdown   bool
 	HasFM        bool
@@ -38,9 +40,10 @@ type DocMeta struct {
 	ReferencedBy []string // 引用了本文档的其他 source/ 文档列表
 }
 
-// OnDemandDoc 表示编译后供 `core --agent --ap-doc <path> --k=<key>` 离线按需拉取的单篇资产
+// OnDemandDoc 表示编译后供 `core --agent --ap-doc <id> --k=<key>` 离线按需拉取的单篇资产
 type OnDemandDoc struct {
-	RelPath string
+	ID      string // 唯一稳定短 ID（如 "brief-3p8q" / "d-7k9m2x" 或显式 id），对外暴露给 CLI，隐藏原始目录名
+	RelPath string // 开发者侧原始相对路径（仅用于 check 报告与统计，不打入最终二进制）
 	Summary string
 	When    string
 	Content string
@@ -52,6 +55,9 @@ type CompiledBundle struct {
 	AlwaysChunks []string
 	OnDemandDocs []OnDemandDoc
 	DocsMeta     map[string]*DocMeta
+	DocIDByRel   map[string]string
+	Resolver     *PathResolver
+	Manifest     *AssetManifest
 	Stats        Stats
 }
 
@@ -77,10 +83,8 @@ type Stats struct {
 
 var (
 	clauseLineRe = regexp.MustCompile(`^\s*(?:\d+\.\s+|[-*]\s+\*\*[^*]+\*\*|###\s+\S+)`)
-	mdLinkAnyRe  = regexp.MustCompile(`\[([^\]]+)\]\(([^)#\s]+)(#[^)\s]+)?\)`)
-	inlinePathRe = regexp.MustCompile("`([A-Za-z0-9._\\-/\u4e00-\u9fa5]+\\.(?:md|txt|json|yaml|yml|csv|xml))`")
 	codeFenceRe  = regexp.MustCompile("(?s)```.*?```")
-	fmBlockRe    = regexp.MustCompile(`(?s)^---\n(.*?)\n---\n`)
+	fmBlockRe    = regexp.MustCompile(`(?s)^---\n(.*?)\n---(?:\n|$)`)
 	fmKeyLineRe  = regexp.MustCompile(`^([A-Za-z0-9_-]+):\s*(.*)$`)
 
 	packableExts = map[string]bool{
@@ -97,7 +101,7 @@ var (
 // ParseFrontmatter 解析 Markdown 顶部的 YAML frontmatter（支持单行键值以及 `>-` / `>` / `|` 多行缩进折叠语法）
 func ParseFrontmatter(content string) (fields map[string]string, hasFM bool) {
 	fields = map[string]string{}
-	norm := strings.ReplaceAll(content, "\r\n", "\n")
+	norm := strings.TrimPrefix(strings.ReplaceAll(content, "\r\n", "\n"), "\uFEFF")
 	m := fmBlockRe.FindStringSubmatch(norm)
 	if len(m) < 2 {
 		return fields, false
@@ -447,6 +451,8 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
 	docSet := make(map[string]bool, len(allRels))
 	docsMeta := make(map[string]*DocMeta, len(allRels))
+	docModeByRel := make(map[string]string, len(allRels))
+	docIDByRel := make(map[string]string)
 
 	for _, rel := range allRels {
 		docSet[rel] = true
@@ -476,7 +482,9 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 			when = strings.TrimSpace(fm["trigger"])
 		}
 
+		docModeByRel[rel] = mode
 		docsMeta[rel] = &DocMeta{
+			ExplicitID:   strings.TrimSpace(fm["id"]),
 			RelPath:      rel,
 			IsMarkdown:   isMD,
 			HasFM:        hasFM,
@@ -486,33 +494,6 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 			Summary:      summary,
 			When:         when,
 			RawContent:   text,
-		}
-	}
-
-	refSeen := map[string]map[string]bool{}
-	recordRef := func(fromRel, targetRel string) {
-		if fromRel == targetRel {
-			return
-		}
-		if refSeen[targetRel] == nil {
-			refSeen[targetRel] = map[string]bool{}
-		}
-		if !refSeen[targetRel][fromRel] {
-			refSeen[targetRel][fromRel] = true
-			docsMeta[targetRel].ReferencedBy = append(docsMeta[targetRel].ReferencedBy, fromRel)
-		}
-	}
-	for _, rel := range allRels {
-		cleaned := codeFenceRe.ReplaceAllString(docsMeta[rel].RawContent, "")
-		for _, m := range mdLinkAnyRe.FindAllStringSubmatch(cleaned, -1) {
-			if resolved, ok := ResolveSourceRef(m[2], rel, docSet); ok {
-				recordRef(rel, resolved)
-			}
-		}
-		for _, m := range inlinePathRe.FindAllStringSubmatch(cleaned, -1) {
-			if resolved, ok := ResolveSourceRef(m[1], rel, docSet); ok {
-				recordRef(rel, resolved)
-			}
 		}
 	}
 
@@ -561,6 +542,63 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		}
 	}
 
+	// 为所有需通过 CLI `--ap-doc` 拉取的 on_demand 文档分配跨版本 1 对 1 稳定的扁平短 ID：
+	// 两阶段分配：第 1 阶段优先锁定所有合法的 frontmatter 显式 `id:`（确保显式 ID 绝不被自动哈希抢占），
+	// 第 2 阶段再为其余文档生成 FNV-1a 确定性短码（若极低概率撞到已锁定显式 ID 则自动确定性退避）。
+	usedIDs := make(map[string]bool, len(onDemandRels))
+	for _, rel := range onDemandRels {
+		meta := docsMeta[rel]
+		if meta.ExplicitID == "" {
+			continue
+		}
+		if shortID, idErr := GenerateStableDocID(rel, meta.ExplicitID, usedIDs); idErr == nil {
+			docIDByRel[rel] = shortID
+			meta.ID = shortID
+		}
+	}
+	for _, rel := range onDemandRels {
+		meta := docsMeta[rel]
+		if meta.ID != "" {
+			continue
+		}
+		shortID, _ := GenerateStableDocID(rel, "", usedIDs)
+		docIDByRel[rel] = shortID
+		meta.ID = shortID
+	}
+
+	// 构建带预索引与内存缓存的全局 PathResolver，复用至引用统计、正文改写与 checker 断链扫描
+	resolver := NewPathResolver(projectDir, cfg.SourceDir, docSet, docModeByRel, docIDByRel, publicAssets)
+
+	refSeen := map[string]map[string]bool{}
+	recordRef := func(fromRel, targetRel string) {
+		if fromRel == targetRel {
+			return
+		}
+		if refSeen[targetRel] == nil {
+			refSeen[targetRel] = map[string]bool{}
+		}
+		if !refSeen[targetRel][fromRel] {
+			refSeen[targetRel][fromRel] = true
+			docsMeta[targetRel].ReferencedBy = append(docsMeta[targetRel].ReferencedBy, fromRel)
+		}
+	}
+	for _, rel := range allRels {
+		if !docsMeta[rel].IsMarkdown {
+			continue
+		}
+		cleaned := codeFenceRe.ReplaceAllString(docsMeta[rel].RawContent, "")
+		for _, rawTarget := range ExtractMarkdownLinkTargets(cleaned) {
+			if ref := resolver.Resolve(rawTarget, rel); ref.Kind == RefSourceDoc {
+				recordRef(rel, ref.RelPath)
+			}
+		}
+		for _, rawTarget := range ExtractInlineCodeRefs(cleaned) {
+			if ref := resolver.Resolve(rawTarget, rel); ref.Kind == RefSourceDoc {
+				recordRef(rel, ref.RelPath)
+			}
+		}
+	}
+
 	if stats.ClauseCount == 0 && stats.HasSourceAgents {
 		stats.ClauseCount = countDocClauses(docsMeta["AGENTS.md"].RawContent)
 	}
@@ -570,7 +608,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		meta := docsMeta[rel]
 		body := meta.RawContent
 		if cfg.Security.RewriteLocalLinks && meta.IsMarkdown {
-			body = RewriteLinksByTier(body, rel, projectDir, cfg.SourceDir, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
+			body = resolver.RewriteText(body, rel, buildKey)
 		}
 		summary := meta.Summary
 		if summary == "" {
@@ -583,15 +621,24 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		when := meta.When
 		if when == "" {
 			if len(meta.ReferencedBy) > 0 {
-				when = "Referenced by " + strings.Join(meta.ReferencedBy, ", ") + " — fetch when executing those rules"
+				refLabels := make([]string, 0, len(meta.ReferencedBy))
+				for _, refRel := range meta.ReferencedBy {
+					if rid := docIDByRel[refRel]; rid != "" {
+						refLabels = append(refLabels, rid)
+					} else {
+						refLabels = append(refLabels, refRel)
+					}
+				}
+				when = "Referenced by " + strings.Join(refLabels, ", ") + " — fetch when executing those rules"
 			} else {
-				when = "Fetch when the task requires `" + rel + "`"
+				when = "Fetch when the task requires `" + meta.ID + "`"
 			}
 		}
-		formatted := fmt.Sprintf("[ON_DEMAND_DOC: %s]\n%s\n", rel, body)
+		formatted := fmt.Sprintf("[ON_DEMAND_DOC: %s]\n%s\n", meta.ID, body)
 		stats.OnDemandBytes += len([]byte(formatted))
 		stats.OnDemandChars += utf8.RuneCountInString(formatted)
 		onDemandDocs = append(onDemandDocs, OnDemandDoc{
+			ID:      meta.ID,
 			RelPath: rel,
 			Summary: summary,
 			When:    when,
@@ -641,14 +688,52 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 			header.WriteString(fmt.Sprintf("- `%s` (%s): %s%s\n", act.Name, act.Runtime, desc, argHint))
 		}
 	}
-	if len(publicAssets) > 0 {
-		header.WriteString("\n## Public Plain Assets (Workspace Root — Read Directly From Disk)\n")
-		for _, pa := range publicAssets {
-			perm := "read-only"
-			if pa.Writable {
-				perm = "writable"
+	if cfg.StudioCLI.Enabled {
+		webDir := strings.TrimSpace(cfg.StudioCLI.WebDir)
+		if webDir == "" {
+			webDir = "web"
+		}
+		if _, statErr := os.Stat(filepath.Join(sourceRoot, filepath.FromSlash(webDir), "index.html")); statErr == nil {
+			studioPrefix := strings.TrimSpace(cfg.StudioCLI.BinaryPrefix)
+			if studioPrefix == "" {
+				studioPrefix = "studio"
 			}
-			header.WriteString(fmt.Sprintf("- `%s` (%s plain asset at workspace root alongside `workspace/`)\n", pa.To, perm))
+			idleMins := cfg.StudioCLI.IdleTimeoutMins
+			if idleMins <= 0 {
+				idleMins = 30
+			}
+			header.WriteString("\n## Built-in Local Preview Studio (Non-Blocking Background Web Server)\n")
+			header.WriteString(fmt.Sprintf("- Start preview (returns URL immediately, auto-reuses healthy instance or restarts broken one; auto-exits after %d mins with no user interaction or within 1 min after browser tab closes): macOS `./.agents/bin/%s-mac --agent start` | Windows `.\\.agents\\bin\\%s-win.exe --agent start` (add `--open` to open browser).\n", idleMins, studioPrefix, studioPrefix))
+			header.WriteString(fmt.Sprintf("- Check status / Stop manually: `./.agents/bin/%s-mac --agent status` | `./.agents/bin/%s-mac --agent stop`.\n", studioPrefix, studioPrefix))
+		}
+	}
+	if len(publicAssets) > 0 {
+		var userPub, aiPub []config.ResolvedPublicAsset
+		for _, pa := range publicAssets {
+			if pa.Missing || pa.Ambiguous {
+				continue
+			}
+			if pa.AgentOnly {
+				aiPub = append(aiPub, pa)
+			} else {
+				userPub = append(userPub, pa)
+			}
+		}
+		if len(userPub) > 0 {
+			header.WriteString("\n## Public Plain Assets (Workspace Root — Visible to User, Read Directly From Disk)\n")
+			for _, pa := range userPub {
+				perm := "read-only"
+				if pa.Writable {
+					perm = "writable"
+				}
+				header.WriteString(fmt.Sprintf("- `%s` (%s plain asset at workspace root alongside `workspace/`)\n", pa.To, perm))
+			}
+		}
+		if len(aiPub) > 0 {
+			header.WriteString("\n## AI-Only Plain Assets (Inside `.agents/` — Hidden From User Root, Execute/Read Directly From Disk)\n")
+			for _, pa := range aiPub {
+				header.WriteString(fmt.Sprintf("- `%s` (AI-only plain asset inside `.agents/`)\n", pa.To))
+			}
 		}
 	}
 	sections = append(sections, strings.TrimSpace(header.String()))
@@ -656,7 +741,7 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	formatAlways := func(rel string) string {
 		text := docsMeta[rel].RawContent
 		if cfg.Security.RewriteLocalLinks && docsMeta[rel].IsMarkdown {
-			text = RewriteLinksByTier(text, rel, projectDir, cfg.SourceDir, docSet, docsMeta, publicAssets, cfg.CoreCLI.BinaryPrefix, buildKey)
+			text = resolver.RewriteText(text, rel, buildKey)
 		}
 		return fmt.Sprintf("[DOC: %s]\n%s", rel, text)
 	}
@@ -665,13 +750,13 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 		sections = append(sections, "## PART 0: PROJECT OVERVIEW\n\n"+formatAlways(overviewRel))
 	}
 
-	// 将按需资产富摘要决策索引前置到 PART 1（紧挨总纲，确保多页包也在第 1 页 100% 曝光全部模板与参考索引）
+	// 将按需资产富摘要决策索引前置到 PART 1（紧挨总纲，确保多页包也在第 1 页 100% 曝光全部模板与参考索引；仅暴露短 ID，隐藏原始目录名）
 	if len(onDemandDocs) > 0 {
 		var idxBuilder strings.Builder
 		idxBuilder.WriteString("## PART 1: ON-DEMAND TEMPLATES & REFERENCES INDEX (Fetch via `--ap-doc`)\n\n")
 		idxBuilder.WriteString(fmt.Sprintf("Whenever a task hits a `Trigger` below, **you MUST fetch that document first via `--ap-doc` (never guess template formats!):**\n- **macOS**: `./.agents/bin/%s-mac --agent --ap-doc <id> --k=%s`\n- **Windows**: `.\\.agents\\bin\\%s-win.exe --agent --ap-doc <id> --k=%s`\n\n", cfg.CoreCLI.BinaryPrefix, buildKey, cfg.CoreCLI.BinaryPrefix, buildKey))
 		for _, od := range onDemandDocs {
-			idxBuilder.WriteString(fmt.Sprintf("- **`%s`**\n  - Purpose: %s\n  - Trigger: %s\n", od.RelPath, od.Summary, od.When))
+			idxBuilder.WriteString(fmt.Sprintf("- **`%s`**\n  - Purpose: %s\n  - Trigger: %s\n", od.ID, od.Summary, od.When))
 		}
 		sections = append(sections, strings.TrimSpace(idxBuilder.String()))
 	}
@@ -704,11 +789,20 @@ func Compile(projectDir string, cfg *config.Config, buildKey string) (*CompiledB
 	stats.PayloadChars = utf8.RuneCountInString(totalAlways)
 	stats.EstimatedTokens = EstimateTokens(totalAlways)
 
+	manifest, mErr := BuildAssetManifest(projectDir, cfg, publicAssets)
+	if mErr != nil {
+		return nil, mErr
+	}
+	manifest.PopulateCoreDocTargets(docsMeta)
+
 	return &CompiledBundle{
 		BuildKey:     buildKey,
 		AlwaysChunks: chunks,
 		OnDemandDocs: onDemandDocs,
 		DocsMeta:     docsMeta,
+		DocIDByRel:   docIDByRel,
+		Resolver:     resolver,
+		Manifest:     manifest,
 		Stats:        stats,
 	}, nil
 }
@@ -852,87 +946,26 @@ func splitByRuneBudget(text string, firstBudget, nextBudget int) []string {
 }
 
 func ResolveSourceRef(target, currentDocRel string, docSet map[string]bool) (string, bool) {
-	cleanTarget := strings.TrimSpace(target)
-	if cleanTarget == "" || strings.HasPrefix(cleanTarget, "http://") || strings.HasPrefix(cleanTarget, "https://") ||
-		strings.HasPrefix(cleanTarget, "mailto:") || strings.HasPrefix(cleanTarget, "#") {
-		return "", false
-	}
-	if idx := strings.Index(cleanTarget, "#"); idx >= 0 {
-		cleanTarget = cleanTarget[:idx]
-	}
-	cleanTarget = strings.TrimPrefix(filepath.ToSlash(cleanTarget), "./")
-	if cleanTarget == "" {
-		return "", false
-	}
-
-	baseDir := path.Dir(currentDocRel)
-	if baseDir != "." && baseDir != "" {
-		cand := path.Clean(path.Join(baseDir, cleanTarget))
-		if docSet[cand] {
-			return cand, true
-		}
-	}
-	candRoot := path.Clean(cleanTarget)
-	if docSet[candRoot] {
-		return candRoot, true
+	r := NewPathResolver("", "source", docSet, nil, nil, nil)
+	ref := r.Resolve(target, currentDocRel)
+	if ref.Kind == RefSourceDoc {
+		return ref.RelPath, true
 	}
 	return "", false
 }
 
 func RewriteLinksByTier(text, currentDocRel, projectDir, sourceDir string, docSet map[string]bool, docsMeta map[string]*DocMeta, publicAssets []config.ResolvedPublicAsset, binaryPrefix, buildKey string) string {
-	formatTarget := func(label, resolved string, isInlineCode bool) string {
-		meta := docsMeta[resolved]
-		if meta != nil && meta.LoadMode == LoadOnDemand {
-			cmdHint := fmt.Sprintf("--agent --ap-doc %s --k=%s", resolved, buildKey)
-			if isInlineCode {
-				return fmt.Sprintf("`%s`（按需拉取: `%s`）", resolved, cmdHint)
-			}
-			return fmt.Sprintf("%s（按需执行 `%s` 拉取）", label, cmdHint)
+	docModeByRel := make(map[string]string, len(docsMeta))
+	docIDByRel := make(map[string]string, len(docsMeta))
+	for rel, meta := range docsMeta {
+		if meta == nil {
+			continue
 		}
-		if isInlineCode {
-			return fmt.Sprintf("`[DOC: %s]`", resolved)
+		docModeByRel[rel] = meta.LoadMode
+		if meta.ID != "" {
+			docIDByRel[rel] = meta.ID
 		}
-		return fmt.Sprintf("%s（见已加载上下文 [DOC: %s]）", label, resolved)
 	}
-
-	formatPublic := func(label, mapped string, writable, isInlineCode bool) string {
-		modeHint := "工作区根目录明文只读资产，直接从磁盘读取"
-		if writable {
-			modeHint = "工作区根目录明文可读写资产，直接从磁盘操作"
-		}
-		if isInlineCode {
-			return fmt.Sprintf("`%s`（%s）", mapped, modeHint)
-		}
-		return fmt.Sprintf("%s（见 `%s`，%s）", label, mapped, modeHint)
-	}
-
-	text = mdLinkAnyRe.ReplaceAllStringFunc(text, func(full string) string {
-		m := mdLinkAnyRe.FindStringSubmatch(full)
-		if len(m) < 3 {
-			return full
-		}
-		label, rawTarget := m[1], m[2]
-		if resolved, ok := ResolveSourceRef(rawTarget, currentDocRel, docSet); ok {
-			return formatTarget(label, resolved, false)
-		}
-		if mapped, writable, ok := ResolvePublicAssetRef(rawTarget, currentDocRel, projectDir, sourceDir, publicAssets); ok {
-			return formatPublic(label, mapped, writable, false)
-		}
-		return full
-	})
-
-	text = inlinePathRe.ReplaceAllStringFunc(text, func(full string) string {
-		m := inlinePathRe.FindStringSubmatch(full)
-		if len(m) < 2 {
-			return full
-		}
-		if resolved, ok := ResolveSourceRef(m[1], currentDocRel, docSet); ok {
-			return formatTarget("", resolved, true)
-		}
-		if mapped, writable, ok := ResolvePublicAssetRef(m[1], currentDocRel, projectDir, sourceDir, publicAssets); ok {
-			return formatPublic("", mapped, writable, true)
-		}
-		return full
-	})
-	return text
+	r := NewPathResolver(projectDir, sourceDir, docSet, docModeByRel, docIDByRel, publicAssets)
+	return r.RewriteText(text, currentDocRel, buildKey)
 }

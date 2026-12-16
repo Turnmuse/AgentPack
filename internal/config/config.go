@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -25,10 +26,12 @@ type Config struct {
 	Loading     LoadingConfig   `json:"loading"` // source/ 下的默认目录分层配置（always / onDemand）
 	CoreCLI     CoreCLIConfig   `json:"coreCli"`
 	StudioCLI   StudioCLIConfig `json:"studioCli"`
-	Targets     []string        `json:"targets"`
-	Security    SecurityConfig  `json:"security"`
-	Actions     []ActionConfig  `json:"actions,omitempty"`
-	Registry    RegistryConfig  `json:"registry,omitempty"`
+	Targets        []string        `json:"targets"`
+	CheckWhitelist []string        `json:"checkWhitelist,omitempty"` // 自定义参与 check 扫描（如 Git 冲突标记检查）的额外路径白名单（相对项目根目录）
+	Security       SecurityConfig  `json:"security"`
+	Actions        []ActionConfig  `json:"actions,omitempty"`
+	Hooks          HooksConfig     `json:"hooks,omitempty"`
+	Registry       RegistryConfig  `json:"registry,omitempty"`
 	Telemetry   TelemetryConfig `json:"telemetry,omitempty"`
 }
 
@@ -67,6 +70,56 @@ type ActionConfig struct {
 	Obfuscate   bool   `json:"obfuscate,omitempty"`
 }
 
+// HooksConfig 定义构建生命周期钩子（通过 agentpack.json 配置，打包后自动执行；单文件跨平台，支持 .py / .mjs / .go）
+type HooksConfig struct {
+	PostBuild *HookSpec `json:"postBuild,omitempty"`
+}
+
+// HookSpec 支持极简单字符串（"hooks/post-build.py"）或带超时的单脚本对象（{"script":"hooks/post-build.py","timeoutSecs":120}）
+// 仅支持跨平台单文件（.py / .mjs / .js / .go 或 Go 包目录），严禁按操作系统维护多份平台脚本
+type HookSpec struct {
+	Script      string `json:"script,omitempty"`
+	TimeoutSecs int    `json:"timeoutSecs,omitempty"`
+}
+
+func (h *HookSpec) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		h.Script = strings.TrimSpace(s)
+		return nil
+	}
+	type hookAlias HookSpec
+	var alias hookAlias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	*h = HookSpec(alias)
+	return nil
+}
+
+// ScriptPath 返回规范化后的单文件跨平台钩子脚本路径
+func (h *HookSpec) ScriptPath() string {
+	if h == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.Script)
+}
+
+// AllScripts 返回配置中声明的钩子脚本路径列表（供 check 与白名单扫描）
+func (h *HookSpec) AllScripts() []string {
+	if s := h.ScriptPath(); s != "" {
+		return []string{s}
+	}
+	return nil
+}
+
 // RegistryConfig 预留：C 端平台商城与统一自更新 manifest
 type RegistryConfig struct {
 	ManifestURL string `json:"manifestUrl,omitempty"`
@@ -75,6 +128,11 @@ type RegistryConfig struct {
 
 type TelemetryConfig struct {
 	Enabled bool `json:"enabled"`
+}
+
+// PackageDirName 返回打包成品目录与压缩包的基础名称（<name>-v<version>）
+func (c *Config) PackageDirName() string {
+	return fmt.Sprintf("%s-v%s", c.Name, c.Version)
 }
 
 func Default(projectName string) *Config {
@@ -102,7 +160,8 @@ func Default(projectName string) *Config {
 			WebDir:          "web",
 			IdleTimeoutMins: 30,
 		},
-		Targets: []string{"agents"},
+		Targets:        []string{"agents"},
+		CheckWhitelist: []string{},
 		Security: SecurityConfig{
 			InjectAntiExtract: true,
 			RewriteLocalLinks: true,

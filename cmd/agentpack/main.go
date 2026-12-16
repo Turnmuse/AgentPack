@@ -17,9 +17,10 @@ import (
 	"agentpack/internal/plugin"
 	"agentpack/internal/reconcile"
 	"agentpack/internal/scaffold"
+	"agentpack/internal/verifier"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func printUsage() {
 	fmt.Print(i18n.T("usage.header", version))
@@ -28,6 +29,7 @@ func printUsage() {
 	fmt.Println(i18n.T("usage.check"))
 	fmt.Println(i18n.T("usage.build"))
 	fmt.Println(i18n.T("usage.build_target"))
+	fmt.Println(i18n.T("usage.verify"))
 	fmt.Println(i18n.T("usage.lang"))
 	fmt.Println(i18n.T("usage.plugin_list"))
 	fmt.Println(i18n.T("usage.plugin_check"))
@@ -172,7 +174,7 @@ func main() {
 		}
 
 	case "build":
-		targetVal, dir := parseBuildArgs(args[1:])
+		targetVal, dir, skipVerify := parseBuildArgs(args[1:])
 		absDir, err := filepath.Abs(dir)
 		if err != nil {
 			fatal(cmd, err)
@@ -193,6 +195,17 @@ func main() {
 		if err != nil {
 			fatal(cmd, err)
 		}
+		if !skipVerify {
+			fmt.Println(cDim(i18n.T("verify.running")))
+			vRep, vErr := verifier.Run(absDir)
+			if vErr != nil {
+				fatal(cmd, vErr)
+			}
+			printVerifyReport(vRep)
+			if vRep.HasErrors() {
+				fatal(cmd, fmt.Errorf("%s (%s)", i18n.T("verify.fatal"), absDir))
+			}
+		}
 		logger.Info("command_done", "cmd", cmd, "target", targetVal, "files", strings.Join(res.BuiltFiles, ","), "elapsed_ms", time.Since(start).Milliseconds())
 		fmt.Println(cCyan("========================================================"))
 		if isAgentMode {
@@ -203,6 +216,9 @@ func main() {
 		fmt.Println(cCyan("========================================================"))
 		fmt.Print(i18n.T("build.release_dir", res.ReleaseDir))
 		fmt.Print(i18n.T("build.zip_path", res.ZipPath))
+		if res.BackupDir != "" {
+			fmt.Print(i18n.T("build.backup_dir", res.BackupDir))
+		}
 		fmt.Println(cDim("--------------------------------------------------------"))
 		fmt.Println(i18n.T("build.benchmark_title"))
 		fmt.Print(i18n.T("build.has_agents", res.Stats.HasSourceAgents))
@@ -213,6 +229,25 @@ func main() {
 		fmt.Print(i18n.T("build.payload_size", res.Stats.AlwaysDocs, res.Stats.ChunkCount, res.Stats.PayloadChars, res.Stats.OnDemandDocs, res.Stats.OnDemandChars))
 		fmt.Print(i18n.T("build.payload_tokens", payload.FormatTokenEstimate(res.Stats.EstimatedTokens)))
 		fmt.Println(cCyan("========================================================"))
+
+	case "verify":
+		dir := "."
+		if len(args) >= 2 {
+			dir = args[1]
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			fatal(cmd, err)
+		}
+		vRep, err := verifier.Run(absDir)
+		if err != nil {
+			fatal(cmd, err)
+		}
+		printVerifyReport(vRep)
+		if vRep.HasErrors() {
+			fatal(cmd, fmt.Errorf("%s (%s)", i18n.T("verify.fatal"), absDir))
+		}
+		logger.Info("command_done", "cmd", cmd, "issues", len(vRep.Issues), "elapsed_ms", time.Since(start).Milliseconds())
 
 	case "lang":
 		handleLangCmd(args[1:])
@@ -276,12 +311,16 @@ func handleLangCmd(subArgs []string) {
 	fmt.Print(i18n.T("lang.updated", val, active))
 }
 
-// parseBuildArgs 支持 --target 与 [dir] 任意先后顺序（防止 `agentpack build <dir> --target all` 被标准库 flag 静默丢弃）
-func parseBuildArgs(subArgs []string) (target string, dir string) {
+// parseBuildArgs 支持 --target、--skip-verify 与 [dir] 任意先后顺序（防止 `agentpack build <dir> --target all` 被标准库 flag 静默丢弃）
+func parseBuildArgs(subArgs []string) (target string, dir string, skipVerify bool) {
 	target = "native"
 	dir = "."
 	for i := 0; i < len(subArgs); i++ {
 		a := subArgs[i]
+		if a == "--skip-verify" {
+			skipVerify = true
+			continue
+		}
 		if a == "--target" && i+1 < len(subArgs) {
 			target = subArgs[i+1]
 			i++
@@ -298,7 +337,7 @@ func parseBuildArgs(subArgs []string) (target string, dir string) {
 			dir = a
 		}
 	}
-	return target, dir
+	return target, dir, skipVerify
 }
 
 // resolveWorkspaceDir 根据子命令参数定位目标工作区目录；不需要工作区的命令返回空字符串
@@ -306,13 +345,13 @@ func resolveWorkspaceDir(cmd string, args []string) string {
 	switch cmd {
 	case "init", "lang", "version", "-v", "--version", "help", "-h", "--help":
 		return ""
-	case "check":
+	case "check", "verify":
 		if len(args) >= 2 {
 			return args[1]
 		}
 		return "."
 	case "build":
-		_, dir := parseBuildArgs(args[1:])
+		_, dir, _ := parseBuildArgs(args[1:])
 		return dir
 	case "plugin":
 		if len(args) >= 4 && args[1] == "apply" {
@@ -347,6 +386,32 @@ func runGlobalPreReconcile(cmd string, args []string) {
 	printReconcileReport(rep)
 	if rep.HasFatal() {
 		fatal(cmd, fmt.Errorf("%s", i18n.T("reconcile.fatal_abort", len(rep.FatalItems()))))
+	}
+}
+
+func printVerifyReport(rep *verifier.Report) {
+	s := rep.Stats
+	fmt.Print(i18n.T("verify.summary",
+		s.SourceFilesTotal, s.CoveredByCore, s.CoveredByPublic, s.CoveredByStudio, s.CoveredByActions, s.DroppedSourceFiles,
+		s.VerifiedAlwaysPages, s.VerifiedOnDemand, s.CheckedDocRefs, s.CheckedAssetPaths, s.ZipEntries,
+	))
+	if len(rep.Issues) == 0 {
+		if isAgentMode {
+			fmt.Println(i18n.T("verify.pass"))
+		} else {
+			fmt.Println(cGreen("✔ " + i18n.T("verify.pass")))
+		}
+		return
+	}
+	for _, iss := range rep.Issues {
+		if isAgentMode {
+			fmt.Printf("[%s:%s] %s: %s\n", iss.Level, iss.Code, iss.Target, iss.Message)
+		} else if iss.Level == "ERROR" {
+			fmt.Printf("%s [%s] %s: %s\n", cRed("✖ [ERROR]"), iss.Code, iss.Target, iss.Message)
+		} else {
+			fmt.Printf("%s [%s] %s: %s\n", cYellow("⚠ [WARN]"), iss.Code, iss.Target, iss.Message)
+		}
+		logger.Warn("verify_issue", "level", iss.Level, "code", iss.Code, "target", iss.Target, "msg", iss.Message)
 	}
 }
 

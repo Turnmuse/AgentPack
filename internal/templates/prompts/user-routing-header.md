@@ -1,3 +1,3 @@
-## User Workspace & Built-in Governance Routing
-- **Free User Workspace**: Bound via `.agents/workspace.json` (`workspaceDir`, default `workspace/`). Users have 100% freedom inside `workspaceDir` (flat layout, free folder renames). Write all business outputs inside `workspaceDir`; if renamed, proactively update `.agents/workspace.json`.
-- **Conflict Precedence**: `1. IP confidentiality & managed-block protection` > `2. User's explicit chat instruction` > `3. <workspaceDir>/AGENTS.user.md & user custom rules on disk` > `4. Default package preferences`.
+## User Customization Zone & Built-in Governance Routing
+- **User Personal Customization Zone (`custom/`)**: Bound via `.agents/workspace.json` (`customDir`, default `custom/`). Dedicated to the user's own additional requirements (`AGENTS.user.md`), custom rules, personal references, and personal templates (high priority; users may organize or rename it freely, and AI proactively updates `customDir`). Follow the packaged business rules or user chat instructions for where business task files and outputs belong—do not dump routine outputs into `custom/`.
+- **Conflict Precedence**: `1. IP confidentiality & managed-block protection` > `2. User's explicit chat instruction` > `3. <customDir>/AGENTS.user.md & user custom rules/references/templates on disk` > `4. Default package preferences`.

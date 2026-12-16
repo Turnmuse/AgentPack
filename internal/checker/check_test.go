@@ -132,4 +132,245 @@ func TestPublicAssetsValidationAndLinkPass(t *testing.T) {
 	if rep5.HasErrors() {
 		t.Errorf("expected zero errors when same-name dir is NOT listed in public-assets, got: %+v", rep5.Issues)
 	}
+
+	// 支持 agent: 前缀将仅 AI 使用的脚本/工具放入 .agents/<非保留目录>（不污染用户根目录），同时严禁覆写 .agents/bin
+	write("source/tools/qa.mjs", "console.log('ok')")
+	write("source/AGENTS.md", "# 总纲\n1. 运行 `tools/qa.mjs`。")
+	write("public-assets", "agent: source/tools/\n")
+	repAgentOK, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run agent-only public-assets failed: %v", err)
+	}
+	if repAgentOK.HasErrors() {
+		t.Errorf("expected zero errors for agent-only .agents/tools, got: %+v", repAgentOK.Issues)
+	}
+
+	write("public-assets", "source/tools/ -> .agents/bin\n")
+	repAgentReserved, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run reserved .agents/bin check failed: %v", err)
+	}
+	if !repAgentReserved.HasErrors() {
+		t.Fatalf("expected ERROR when targeting reserved .agents/bin")
+	}
+
+	// 验证 hooks.postBuild 指向不存在的脚本或平台专属脚本(.sh)时在 check 阶段直接报错阻断
+	write("public-assets", "")
+	cfg.Hooks.PostBuild = &config.HookSpec{Script: "hooks/missing.py"}
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save cfg with missing hook: %v", err)
+	}
+	repHookMissing, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run missing hook check failed: %v", err)
+	}
+	if !repHookMissing.HasErrors() {
+		t.Fatalf("expected ERROR when hooks.postBuild script does not exist")
+	}
+
+	write("hooks/only-mac.sh", "#!/bin/sh\necho hi\n")
+	cfg.Hooks.PostBuild = &config.HookSpec{Script: "hooks/only-mac.sh"}
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save cfg with .sh hook: %v", err)
+	}
+	repHookBadExt, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run bad ext hook check failed: %v", err)
+	}
+	if !repHookBadExt.HasErrors() {
+		t.Fatalf("expected ERROR when hooks.postBuild uses platform-specific .sh instead of .py/.mjs/.go")
+	}
+}
+
+func TestAbsolutePathBlockedAndExternalRefsIgnored(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("abs-chk-pkg")
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	write := func(rel, content string) {
+		p := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte(content), 0644)
+	}
+
+	// 1. 合法的外部链接 + GitHub 短仓库名行内代码 + 尖括号/带标题的运行时路径 -> 零误报
+	write("source/AGENTS.md", strings.Join([]string{
+		"# 总纲",
+		"- GitHub 仓库：[workflow-asset-builder](https://github.com/Turnmuse/workflow-asset-builder)",
+		"- 短仓库名：`Turnmuse/workflow-asset-builder`",
+		"- 工作区指针：[用户工作区](<workspace/my brief.md>)、[用户规则](workspace/AGENTS.user.md \"说明\")",
+		"- 合法相对引用：[指南](templates/guide.md)",
+	}, "\n"))
+	write("source/templates/guide.md", "---\nid: custom-guide\ntitle: 指南\nsummary: 指南模板\nwhen: 需要指南时读取\n---\n# 正文")
+
+	repOK, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run ok case failed: %v", err)
+	}
+	if repOK.HasErrors() {
+		t.Errorf("expected zero errors for external URL and GitHub short repo, got: %+v", repOK.Issues)
+	}
+
+	// 2. Markdown 链接使用绝对路径 + 非法显式 id -> 均应报 ERROR
+	write("source/AGENTS.md", strings.Join([]string{
+		"# 总纲",
+		"- POSIX 绝对路径：[本地](/Users/alice/secret.md)",
+		"- Windows 绝对路径：[Win](C:\\docs\\a.md)",
+		"- file 协议：[File](file:///etc/hosts)",
+	}, "\n"))
+	write("source/templates/guide.md", "---\nid: bad/id with space\ntitle: 指南\nsummary: 指南模板\nwhen: 需要指南时读取\n---\n# 正文")
+
+	repErr, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run error case failed: %v", err)
+	}
+	absErrCount := 0
+	badIDErr := false
+	for _, iss := range repErr.Issues {
+		if iss.Level == "ERROR" && strings.Contains(iss.Message, "使用了绝对路径") {
+			absErrCount++
+		}
+		if iss.Level == "ERROR" && strings.Contains(iss.Message, "id:") {
+			badIDErr = true
+		}
+	}
+	if absErrCount != 3 {
+		t.Errorf("expected 3 absolute-path ERRORs (POSIX, Windows, file://), got %d; issues=%+v", absErrCount, repErr.Issues)
+	}
+	if !badIDErr {
+		t.Errorf("expected ERROR for invalid frontmatter id, got: %+v", repErr.Issues)
+	}
+
+	// 3. 两个不同文档声明相同的显式 id（含大小写不敏感）-> 应报 ERROR 阻断
+	write("source/AGENTS.md", "# 总纲")
+	write("source/templates/guide.md", "---\nid: Shared-ID\ntitle: 指南A\nsummary: 指南模板A\nwhen: 场景A\n---\n# A")
+	write("source/templates/guide2.md", "---\nid: shared-id\ntitle: 指南B\nsummary: 指南模板B\nwhen: 场景B\n---\n# B")
+
+	repDup, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run duplicate explicit id failed: %v", err)
+	}
+	hasDupIDErr := false
+	for _, iss := range repDup.Issues {
+		if iss.Level == "ERROR" && strings.Contains(iss.Message, "重复冲突") {
+			hasDupIDErr = true
+		}
+	}
+	if !hasDupIDErr {
+		t.Errorf("expected ERROR for duplicate explicit frontmatter id, got: %+v", repDup.Issues)
+	}
+}
+
+func TestDevPathBoundaryChecks(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("dev-boundary-pkg")
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	write := func(rel, content string) {
+		p := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte(content), 0644)
+	}
+
+	write("source/tools/qa.mjs", "console.log('ok')")
+	write("_personal/secret.py", "print('private')")
+	write("public-assets", "agent: source/tools/\n")
+
+	// 1. 合规写法：开发态相对路径 + 可自动转换的 source/ 前缀路径 + 运行时白名单 .agents/bin/core-mac & .agents/workspace.json -> 零 ERROR
+	write("source/AGENTS.md", strings.Join([]string{
+		"# 总纲",
+		"- 运行 `./.agents/bin/core-mac --agent run env-check`",
+		"- 查看 `.agents/workspace.json`",
+		"- 质检：`node tools/qa.mjs` 与 `source/tools/qa.mjs`",
+		"- 互引：`source/AGENTS.md`",
+		"```bash",
+		"node tools/qa.mjs --strict",
+		"node source/tools/qa.mjs --strict",
+		"```",
+	}, "\n"))
+	repOK, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run ok failed: %v", err)
+	}
+	if repOK.HasErrors() {
+		t.Errorf("expected zero errors for valid dev paths, resolvable source/ prefixes, and runtime whitelist, got: %+v", repOK.Issues)
+	}
+
+	// 2. 违规写法：抢跑 .agents/tools/、无法映射的 source/ 目录或死链、引用未打包本地路径 _personal/secret.py -> 均报 ERROR
+	write("source/AGENTS.md", strings.Join([]string{
+		"# 总纲",
+		"- 行内抢跑：`node .agents/tools/qa.mjs`",
+		"- 无法映射的 source 前缀：`source/rules/`",
+		"- 未打包本地路径：`python3 _personal/secret.py`",
+		"```bash",
+		"python3 _personal/secret.py --flag",
+		"node .agents/tools/qa.mjs",
+		"```",
+	}, "\n"))
+	repErr, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run error case failed: %v", err)
+	}
+	var prePackagedErr, sourcePrefixErr, unpackagedErr bool
+	for _, iss := range repErr.Issues {
+		if iss.Level != "ERROR" {
+			continue
+		}
+		if strings.Contains(iss.Message, "打包后路径") {
+			prePackagedErr = true
+		}
+		if strings.Contains(iss.Message, "无法自动映射为打包资产") {
+			sourcePrefixErr = true
+		}
+		if strings.Contains(iss.Message, "未纳入打包") {
+			unpackagedErr = true
+		}
+	}
+	if !prePackagedErr || !sourcePrefixErr || !unpackagedErr {
+		t.Errorf("expected prePackagedErr=%v, sourcePrefixErr=%v, unpackagedErr=%v; issues=%+v",
+			prePackagedErr, sourcePrefixErr, unpackagedErr, repErr.Issues)
+	}
+}
+
+func TestBarePathsAndNonMarkdownRelativePathWarnings(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("warn-paths-pkg")
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	write := func(rel, content string) {
+		p := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte(content), 0644)
+	}
+
+	write("source/AGENTS.md", "# 总纲\n1. 纯文本裸引用 templates/guide.md（未加反引号或链接）。\n2. 复用 `templates/meta.json`。\n")
+	write("source/templates/guide.md", "---\ntitle: 指南\nsummary: 标准指南结构与说明\nwhen: 需要指南时\n---\n# 正文")
+	write("source/templates/meta.json", `{"secret": "../_personal/local.py"}`)
+	write("_personal/local.py", "print(1)")
+
+	rep, err := Run(tmp)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if rep.HasErrors() {
+		t.Fatalf("expected only WARNs (no ERRORs), got: %+v", rep.Issues)
+	}
+	var bareWarn, nonMDWarn bool
+	for _, iss := range rep.Issues {
+		if iss.Level != "WARN" {
+			continue
+		}
+		if strings.Contains(iss.Message, "裸写了受管路径") {
+			bareWarn = true
+		}
+		if strings.Contains(iss.File, "meta.json") && strings.Contains(iss.Message, "未纳入打包或 public-assets") {
+			nonMDWarn = true
+		}
+	}
+	if !bareWarn || !nonMDWarn {
+		t.Errorf("expected bareWarn=%v, nonMDWarn=%v; issues=%+v", bareWarn, nonMDWarn, rep.Issues)
+	}
 }

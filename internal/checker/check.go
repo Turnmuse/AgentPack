@@ -36,9 +36,6 @@ func (r *Report) HasErrors() bool {
 }
 
 var (
-	mdLinkCheckRe  = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
-	inlineRefRe    = regexp.MustCompile("`([A-Za-z0-9._\\-/\u4e00-\u9fa5]+/[A-Za-z0-9._\\-/\u4e00-\u9fa5]+\\.(?:md|txt|json|yaml|yml|csv|xml))`")
-	codeFenceStrip = regexp.MustCompile("(?s)```.*?```")
 	actionNameRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 	secretPatterns = []struct {
 		name string
@@ -104,6 +101,7 @@ func Run(projectDir string) (*Report, error) {
 	}
 	sort.Strings(sortedRels)
 
+	seenExplicitID := make(map[string]string)
 	for _, rel := range sortedRels {
 		meta := bundle.DocsMeta[rel]
 		srcFile := filepath.Join(cfg.SourceDir, filepath.FromSlash(rel))
@@ -119,6 +117,26 @@ func Run(projectDir string) (*Report, error) {
 		}
 
 		if meta.LoadMode == payload.LoadOnDemand {
+			if meta.ExplicitID != "" {
+				if !payload.IsValidExplicitDocID(meta.ExplicitID) {
+					report.Issues = append(report.Issues, Issue{
+						Level:   "ERROR",
+						File:    srcFile,
+						Message: fmt.Sprintf("frontmatter 中 `id: %s` 格式非法，仅支持纯 ASCII 扁平标识（字母/数字开头，允许字母、数字、下划线、短横线，禁止斜杠与空格）", meta.ExplicitID),
+					})
+				} else {
+					idKey := strings.ToLower(meta.ExplicitID)
+					if prevFile, dup := seenExplicitID[idKey]; dup {
+						report.Issues = append(report.Issues, Issue{
+							Level:   "ERROR",
+							File:    srcFile,
+							Message: fmt.Sprintf("frontmatter 中显式 `id: %s` 与 `%s` 重复冲突，请改为全局唯一的短 ID", meta.ExplicitID, prevFile),
+						})
+					} else {
+						seenExplicitID[idKey] = srcFile
+					}
+				}
+			}
 			if meta.IsMarkdown {
 				var missing []string
 				if !isValidMeaningfulField(meta.Summary) {
@@ -144,14 +162,16 @@ func Run(projectDir string) (*Report, error) {
 		}
 	}
 
-	// 构建已存在的虚拟路径集合与顶层自定义目录集合（用于校验自定义目录行内路径断链）
-	docSet := make(map[string]bool, len(bundle.Stats.DocPaths))
+	// 构建已存在的顶层目录集合（用于行内代码断链过滤，避免把示例代码误报为断链）并直接复用 bundle.Resolver（带预索引与缓存）
 	topDirs := map[string]bool{"rules": true, "templates": true, "references": true}
 	for _, p := range bundle.Stats.DocPaths {
-		docSet[p] = true
 		if slashIdx := strings.Index(p, "/"); slashIdx > 0 {
 			topDirs[p[:slashIdx]] = true
 		}
+	}
+	resolver := bundle.Resolver
+	for pubRoot := range resolver.PublicTopRoots() {
+		topDirs[pubRoot] = true
 	}
 
 	sourceRoot := filepath.Join(projectDir, cfg.SourceDir)
@@ -172,50 +192,99 @@ func Run(projectDir string) (*Report, error) {
 		}
 		text := string(raw)
 
-		// 3. 多级相对路径断链检查（针对会被打包进 payload 的 Markdown 文档）
-		if ext == ".md" && payload.IsPackableSourceRel(relSlash, cfg, projectDir) {
-			cleaned := codeFenceStrip.ReplaceAllString(text, "")
+		// 3. 多级相对路径断链、抢跑路径、误带 source/ 前缀与未纳入打包路径检查（复用共享 ExtractPathCandidates + PathResolver + AssetManifest）
+		if payload.IsPackableSourceRel(relSlash, cfg, projectDir) {
+			srcFile := filepath.Join(cfg.SourceDir, rel)
 			seen := map[string]bool{}
+			candidates := payload.ExtractPathCandidates(text, ext, cfg.SourceDir, true)
 
-			for _, m := range mdLinkCheckRe.FindAllStringSubmatch(cleaned, -1) {
-				target := strings.TrimSpace(m[1])
-				if isExternalOrRuntimeTarget(target) || seen[target] {
-					continue
+			checkCandidateToken := func(target string, checkMissingInTopDirs bool, isBare bool) {
+				if seen[target] || isExternalOrRuntimeTarget(target) {
+					return
 				}
-				seen[target] = true
-				_, okDoc := payload.ResolveSourceRef(target, relSlash, docSet)
-				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, projectDir, cfg.SourceDir, publicAssets)
-				if !okDoc && !okPub {
+				cleanT, okNorm := payload.NormalizeLinkTarget(target)
+				if !okNorm || !strings.Contains(cleanT, "/") {
+					return
+				}
+				if checkDevPathBoundary(target, relSlash, srcFile, projectDir, cfg, publicAssets, resolver, report) {
+					seen[target] = true
+					return
+				}
+				ref := resolver.Resolve(target, relSlash)
+				if ref.Kind != payload.RefNone {
+					seen[target] = true
+					if isBare && ext == ".md" {
+						report.Issues = append(report.Issues, Issue{
+							Level:   "WARN",
+							File:    srcFile,
+							Message: fmt.Sprintf("正文中裸写了受管路径 `%s`（未用反引号或 Markdown 链接包裹），打包时不会自动改写；建议改为 `` `%s` `` 或 `[名称](%s)`", target, target, target),
+						})
+					}
+					return
+				}
+				if existsUnpackagedOnDisk(cleanT, relSlash, projectDir, cfg.SourceDir) &&
+					(bundle.Manifest == nil || !bundle.Manifest.IsPackagedDevPath(resolveToProjRel(cleanT, relSlash, cfg.SourceDir))) {
+					seen[target] = true
+					level := "ERROR"
+					if isBare || ext != ".md" {
+						level = "WARN"
+					}
 					report.Issues = append(report.Issues, Issue{
-						Level:   "ERROR",
-						File:    filepath.Join(cfg.SourceDir, rel),
-						Message: fmt.Sprintf("引用了不存在或未纳入打包的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
+						Level:   level,
+						File:    srcFile,
+						Message: fmt.Sprintf("引用了本地存在但未纳入打包或 public-assets 的路径 `%s`，打包分发后会导致 AI 断链", target),
 					})
+					return
+				}
+				if checkMissingInTopDirs && ext == ".md" {
+					firstSeg := strings.SplitN(cleanT, "/", 2)[0]
+					if topDirs[firstSeg] || firstSeg == cfg.SourceDir {
+						seen[target] = true
+						report.Issues = append(report.Issues, Issue{
+							Level:   "ERROR",
+							File:    srcFile,
+							Message: fmt.Sprintf("引用了不存在的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
+						})
+					}
 				}
 			}
 
-			for _, m := range inlineRefRe.FindAllStringSubmatch(cleaned, -1) {
-				target := strings.TrimSpace(m[1])
-				if seen[target] || strings.Contains(target, "*") || strings.Contains(target, "<") || isExternalOrRuntimeTarget(target) {
-					continue
-				}
-				cleanT := strings.TrimPrefix(target, "./")
-				firstSeg := strings.SplitN(cleanT, "/", 2)[0]
-				_, _, okPub := payload.ResolvePublicAssetRef(target, relSlash, projectDir, cfg.SourceDir, publicAssets)
-				if okPub {
+			for _, cand := range candidates {
+				target := cand.Raw
+				switch cand.Kind {
+				case payload.CandMarkdownLink:
+					if isExternalOrRuntimeTarget(target) || seen[target] {
+						continue
+					}
 					seen[target] = true
-					continue
-				}
-				if !topDirs[firstSeg] {
-					continue
-				}
-				seen[target] = true
-				if _, ok := payload.ResolveSourceRef(target, relSlash, docSet); !ok {
-					report.Issues = append(report.Issues, Issue{
-						Level:   "ERROR",
-						File:    filepath.Join(cfg.SourceDir, rel),
-						Message: fmt.Sprintf("引用了不存在的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
-					})
+					if payload.IsAbsolutePathRef(target) {
+						report.Issues = append(report.Issues, Issue{
+							Level:   "ERROR",
+							File:    srcFile,
+							Message: fmt.Sprintf("链接 `%s` 使用了绝对路径，打包规范仅允许使用相对路径", target),
+						})
+						continue
+					}
+					if checkDevPathBoundary(target, relSlash, srcFile, projectDir, cfg, publicAssets, resolver, report) {
+						continue
+					}
+					ref := resolver.Resolve(target, relSlash)
+					if !ref.ValidPath {
+						continue
+					}
+					if ref.Kind == payload.RefNone {
+						report.Issues = append(report.Issues, Issue{
+							Level:   "ERROR",
+							File:    srcFile,
+							Message: fmt.Sprintf("引用了不存在或未纳入打包的相对路径 `%s`，打包进 CLI 后会导致 AI 断链", target),
+						})
+					}
+				case payload.CandInlineFile:
+					checkCandidateToken(target, true, false)
+				case payload.CandInlineDir, payload.CandCommandToken:
+					checkCandidateToken(target, false, false)
+				case payload.CandBarePath:
+					checkCandidateToken(target, false, true)
 				}
 			}
 		}
@@ -242,21 +311,22 @@ func Run(projectDir string) (*Report, error) {
 		return nil
 	})
 
-	// 5. 多语言业务动作体检（actions）
+	// 5. 多语言业务动作体检（actions）与构建后置钩子（hooks）
 	checkActions(projectDir, cfg, report)
+	checkHooks(projectDir, cfg, report)
 
 	// 6. 禁止嵌套套壳打包检测
 	detectNestedAgentPack(projectDir, cfg, report)
 
-	// 7. Studio Web 目录检查
+	// 7. Studio Web 目录检查（启用 studioCli 时必须存在 index.html）
 	if cfg.StudioCLI.Enabled {
 		webDir := filepath.Join(sourceRoot, cfg.StudioCLI.WebDir)
 		indexPath := filepath.Join(webDir, "index.html")
 		if _, err := os.Stat(indexPath); err != nil {
 			report.Issues = append(report.Issues, Issue{
-				Level:   "WARN",
+				Level:   "ERROR",
 				File:    filepath.Join(cfg.SourceDir, cfg.StudioCLI.WebDir),
-				Message: "已启用 studioCli，但未找到 index.html（studio 本地预览将在后续版本接入构建）",
+				Message: "已启用 studioCli，但未找到 index.html（请提供静态网页入口或将 studioCli.enabled 设为 false）",
 			})
 		}
 	}
@@ -277,19 +347,150 @@ func isValidMeaningfulField(s string) bool {
 }
 
 func isExternalOrRuntimeTarget(target string) bool {
-	if target == "" || strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
-		strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
+	s, ok := payload.StripMarkdownLinkWrapper(target)
+	if !ok {
 		return true
 	}
-	noAnchor := strings.SplitN(target, "#", 2)[0]
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:") ||
+		strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "javascript:") ||
+		strings.HasPrefix(s, "#") {
+		return true
+	}
+	noAnchor := strings.SplitN(strings.SplitN(s, "#", 2)[0], "?", 2)[0]
 	norm := path.Clean(strings.TrimPrefix(filepath.ToSlash(noAnchor), "./"))
 	if norm == "" || norm == "." {
 		return true
 	}
-	if norm == "workspace" || strings.HasPrefix(norm, "workspace/") ||
-		norm == ".agents" || strings.HasPrefix(norm, ".agents/") ||
+	if norm == "custom" || strings.HasPrefix(norm, "custom/") ||
+		norm == "workspace" || strings.HasPrefix(norm, "workspace/") ||
+		isAllowedRuntimeDotAgents(norm) ||
 		strings.EqualFold(norm, "AGENTS.user.md") || strings.EqualFold(norm, "source/README.md") {
 		return true
+	}
+	return false
+}
+
+func isAllowedRuntimeDotAgents(norm string) bool {
+	if norm == ".agents" {
+		return true
+	}
+	if !strings.HasPrefix(norm, ".agents/") {
+		return false
+	}
+	allowedPrefixes := []string{
+		".agents/bin", ".agents/cache", ".agents/logs", ".agents/docs",
+	}
+	for _, p := range allowedPrefixes {
+		if norm == p || strings.HasPrefix(norm, p+"/") {
+			return true
+		}
+	}
+	allowedFiles := []string{
+		".agents/AGENTS.md", ".agents/workspace.json", ".agents/llms.txt", ".agents/memory.md", ".agents/FEATURES.md",
+	}
+	for _, f := range allowedFiles {
+		if strings.EqualFold(norm, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkDevPathBoundary(target, currentDocRel, srcFile, projectDir string, cfg *config.Config, publicAssets []config.ResolvedPublicAsset, resolver *payload.PathResolver, report *Report) bool {
+	cleanT, ok := payload.NormalizeLinkTarget(target)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(cleanT, ".agents/") && !isAllowedRuntimeDotAgents(cleanT) {
+		subpath := strings.TrimPrefix(cleanT, ".agents/")
+		hitPublic := false
+		for _, pa := range publicAssets {
+			if pa.Missing || pa.Ambiguous || pa.To == "" {
+				continue
+			}
+			if cleanT == pa.To || strings.HasPrefix(cleanT, pa.To+"/") {
+				hitPublic = true
+				break
+			}
+		}
+		if !hitPublic && projectDir != "" {
+			if _, err := os.Stat(filepath.Join(projectDir, cfg.SourceDir, filepath.FromSlash(subpath))); err == nil {
+				hitPublic = true
+			}
+		}
+		if hitPublic {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    srcFile,
+				Message: fmt.Sprintf("引用了打包后路径 `%s`，开发阶段请改写为开发态相对路径（打包时会自动改写）", target),
+			})
+			return true
+		}
+	}
+	srcPrefix := config.NormalizePublicAssetPath(cfg.SourceDir)
+	if srcPrefix == "" {
+		srcPrefix = "source"
+	}
+	if strings.HasPrefix(cleanT, srcPrefix+"/") && !strings.EqualFold(cleanT, srcPrefix+"/README.md") {
+		// 若能被 PathResolver 识别为已纳入打包的文档或 public-assets，打包期会自动改写，直接放行
+		if resolver != nil && resolver.Resolve(target, currentDocRel).Kind != payload.RefNone {
+			return false
+		}
+		report.Issues = append(report.Issues, Issue{
+			Level:   "ERROR",
+			File:    srcFile,
+			Message: fmt.Sprintf("引用 `%s` 带有 `%s/` 前缀且无法自动映射为打包资产（打包后不存在该目录），请改为有效资产路径或移除 `%s/` 前缀", target, srcPrefix, srcPrefix),
+		})
+		return true
+	}
+	return false
+}
+
+func resolveToProjRel(cleanT, currentDocRel, sourceDir string) string {
+	srcPrefix := config.NormalizePublicAssetPath(sourceDir)
+	if srcPrefix == "" {
+		srcPrefix = "source"
+	}
+	baseDir := path.Dir(currentDocRel)
+	if baseDir == "." {
+		baseDir = ""
+	}
+	fromDoc := path.Clean(path.Join(srcPrefix, baseDir, cleanT))
+	if !strings.HasPrefix(fromDoc, "..") {
+		return fromDoc
+	}
+	return path.Clean(cleanT)
+}
+
+func existsUnpackagedOnDisk(cleanT, currentDocRel, projectDir, sourceDir string) bool {
+	if projectDir == "" || cleanT == "" {
+		return false
+	}
+	srcPrefix := config.NormalizePublicAssetPath(sourceDir)
+	if srcPrefix == "" {
+		srcPrefix = "source"
+	}
+	baseDir := path.Dir(currentDocRel)
+	candidates := []string{
+		filepath.Join(projectDir, filepath.FromSlash(cleanT)),
+		filepath.Join(projectDir, filepath.FromSlash(srcPrefix), filepath.FromSlash(cleanT)),
+	}
+	if baseDir != "." && baseDir != "" {
+		relFromDoc := path.Clean(path.Join(baseDir, cleanT))
+		if !strings.HasPrefix(relFromDoc, "..") {
+			candidates = append(candidates, filepath.Join(projectDir, filepath.FromSlash(srcPrefix), filepath.FromSlash(relFromDoc)))
+		}
+		relFromProj := path.Clean(path.Join(srcPrefix, baseDir, cleanT))
+		if !strings.HasPrefix(relFromProj, "..") {
+			candidates = append(candidates, filepath.Join(projectDir, filepath.FromSlash(relFromProj)))
+		}
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return true
+		}
 	}
 	return false
 }
@@ -384,6 +585,55 @@ func checkActions(projectDir string, cfg *config.Config, report *Report) {
 	}
 }
 
+func checkHooks(projectDir string, cfg *config.Config, report *Report) {
+	if cfg == nil || cfg.Hooks.PostBuild == nil {
+		return
+	}
+	for _, script := range cfg.Hooks.PostBuild.AllScripts() {
+		loc := "agentpack.json#hooks.postBuild"
+		if strings.HasPrefix(script, "..") || strings.Contains(filepath.ToSlash(script), "/../") {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    loc,
+				Message: fmt.Sprintf("postBuild 钩子脚本路径非法（禁止跨目录遍历）: %q", script),
+			})
+			continue
+		}
+		abs := script
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(projectDir, filepath.FromSlash(script))
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    script,
+				Message: fmt.Sprintf("hooks.postBuild 指定的脚本文件不存在: %q", script),
+			})
+			continue
+		}
+		if info.IsDir() {
+			goFiles, _ := filepath.Glob(filepath.Join(abs, "*.go"))
+			if len(goFiles) == 0 {
+				report.Issues = append(report.Issues, Issue{
+					Level:   "ERROR",
+					File:    script,
+					Message: fmt.Sprintf("hooks.postBuild 目录 %q 内未找到 .go 文件（单文件跨平台钩子仅支持 .py / .mjs / .go）", script),
+				})
+			}
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(abs))
+		if ext != ".py" && ext != ".mjs" && ext != ".js" && ext != ".go" {
+			report.Issues = append(report.Issues, Issue{
+				Level:   "ERROR",
+				File:    script,
+				Message: fmt.Sprintf("hooks.postBuild 脚本 %q 类型 %q 不受支持：为避免跨平台写多套脚本，仅支持单文件跨平台的 .py、.mjs(.js) 或 .go", script, ext),
+			})
+		}
+	}
+}
+
 func hasExecutable(name string, fallbacks ...string) bool {
 	if _, err := exec.LookPath(name); err == nil {
 		return true
@@ -430,7 +680,7 @@ func checkPublicAssets(projectDir string, cfg *config.Config, entries []config.R
 			report.Issues = append(report.Issues, Issue{
 				Level:   "ERROR",
 				File:    loc,
-				Message: fmt.Sprintf("明文资产目标路径 %q 触碰框架保留路径或 workspace/，严禁覆盖", e.To),
+				Message: fmt.Sprintf("明文资产目标路径 %q 触碰框架保留路径（如 .agents/bin|cache|logs|AGENTS.md|workspace.json）或 workspace/，严禁覆盖", e.To),
 			})
 		}
 		toKey := strings.ToLower(e.To)

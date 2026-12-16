@@ -61,7 +61,7 @@ the Agent **MUST** automatically sync all affected control files:
 1. **Frontmatter `updated` timestamp**: Update `updated` in modified rule/doc files (use `YYYY-MM-DD HH:MM` inside AgentPack workspaces).
 2. **Global & Docs Indexes**: Update `.agents/llms.txt` & `.agents/docs/INDEX.md` inside AgentPack workspaces (or root `llms.txt` & `docs/INDEX.md` in standalone bare projects) so no file becomes invisible.
 3. **`.agents/memory.md`**: Whenever a rule is deprecated or a real pitfall occurs, log it with `YYYY-MM-DD HH:MM` timestamp so AI never executes stale rules.
-4. **`README.md` & Entry Files**: Keep directory explanations accurate; in AgentPack workspaces, NEVER alter `<!-- AGENTPACK:MANAGED:START/END -->` blocks (custom additions go outside the markers or in `<workspaceDir>/AGENTS.user.md`).
+4. **`README.md` & Entry Files**: Keep directory explanations accurate; in AgentPack workspaces, NEVER alter `<!-- AGENTPACK:MANAGED:START/END -->` blocks (custom additions go outside the markers or in `<customDir>/AGENTS.user.md`).
 5. **Report the sync** in the same plain-language change summary.
 
 ---

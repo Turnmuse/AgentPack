@@ -20,9 +20,9 @@ func generatePluginsGenGo(alwaysChunks []string, onDemandDocs []payload.OnDemand
 	sb.WriteString("}\n\n")
 
 	sb.WriteString("type embeddedOnDemandDoc struct {\n")
-	sb.WriteString("\tRelPath string\n")
-	sb.WriteString("\tKey     []byte\n")
-	sb.WriteString("\tData    []byte\n")
+	sb.WriteString("\tID   string\n")
+	sb.WriteString("\tKey  []byte\n")
+	sb.WriteString("\tData []byte\n")
 	sb.WriteString("}\n\n")
 
 	sb.WriteString("type embeddedInitFile struct {\n")
@@ -57,10 +57,14 @@ func generatePluginsGenGo(alwaysChunks []string, onDemandDocs []payload.OnDemand
 		if err != nil {
 			return "", err
 		}
+		docID := doc.ID
+		if docID == "" {
+			docID = doc.RelPath
+		}
 		sb.WriteString("\t{\n")
-		sb.WriteString(fmt.Sprintf("\t\tRelPath: %q,\n", doc.RelPath))
-		sb.WriteString(fmt.Sprintf("\t\tKey:     %s,\n", security.FormatGoByteSlice(key)))
-		sb.WriteString(fmt.Sprintf("\t\tData:    %s,\n", security.FormatGoByteSlice(cipher)))
+		sb.WriteString(fmt.Sprintf("\t\tID:   %q,\n", docID))
+		sb.WriteString(fmt.Sprintf("\t\tKey:  %s,\n", security.FormatGoByteSlice(key)))
+		sb.WriteString(fmt.Sprintf("\t\tData: %s,\n", security.FormatGoByteSlice(cipher)))
 		sb.WriteString("\t},\n")
 	}
 	sb.WriteString("}\n\n")
