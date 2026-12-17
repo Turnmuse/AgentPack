@@ -206,7 +206,7 @@ func main() {
 				fatal(cmd, fmt.Errorf("%s (%s)", i18n.T("verify.fatal"), absDir))
 			}
 		}
-		logger.Info("command_done", "cmd", cmd, "target", targetVal, "files", strings.Join(res.BuiltFiles, ","), "elapsed_ms", time.Since(start).Milliseconds())
+		logger.Info("command_done", "cmd", cmd, "target", targetVal, "obfuscated_go", res.ObfuscatedGo, "files", strings.Join(res.BuiltFiles, ","), "elapsed_ms", time.Since(start).Milliseconds())
 		fmt.Println(cCyan("========================================================"))
 		if isAgentMode {
 			fmt.Println(i18n.T("build.success"))
@@ -228,11 +228,6 @@ func main() {
 		fmt.Print(i18n.T("build.canary", res.Stats.HasCanary))
 		fmt.Print(i18n.T("build.payload_size", res.Stats.AlwaysDocs, res.Stats.ChunkCount, res.Stats.PayloadChars, res.Stats.OnDemandDocs, res.Stats.OnDemandChars))
 		fmt.Print(i18n.T("build.payload_tokens", payload.FormatTokenEstimate(res.Stats.EstimatedTokens)))
-		if res.ObfuscatedGo {
-			fmt.Println("  Go Obfuscation: garble (-literals -tiny) + AES-256-GCM")
-		} else {
-			fmt.Println("  Go Obfuscation: standard go build + AES-256-GCM (run `go install mvdan.cc/garble@latest` to auto-enable Go code obfuscation)")
-		}
 		fmt.Println(cCyan("========================================================"))
 
 	case "verify":

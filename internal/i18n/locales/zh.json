@@ -3,7 +3,7 @@
   "usage.title": "用法:",
   "usage.init": "  agentpack [--lang zh|en] [--verbose] init [name]          初始化当前目录，或在当前目录下新建 <name> 工作区",
   "usage.check": "  agentpack [--lang zh|en] [--verbose] check [dir]          体检工作区（受管自愈、漂移检测、断链、密钥与动作校验）",
-  "usage.build": "  agentpack [--lang zh|en] [--verbose] build [flags] [dir]  混淆编译核心 CLI、预建个人定制区、打包 zip 并自动验收",
+  "usage.build": "  agentpack [--lang zh|en] [--verbose] build [flags] [dir]  编译核心 CLI、预建个人定制区、打包 zip 并自动验收",
   "usage.build_target": "    --target native|mac|win|all [--skip-verify]             目标平台（默认 native）；--skip-verify 跳过自动对账",
   "usage.verify": "  agentpack [--lang zh|en] [--verbose] verify [dir]         全面对账校验源码与成品包（漏打文件、解码路径、zip 与冒烟）",
   "usage.lang": "  agentpack lang [zh|en|auto]                               查看或设置本机全局默认语言（首次运行自动按系统语言初始化）",
@@ -41,7 +41,7 @@
   "build.payload_tokens": "  - 首轮常驻预计上下文占用:      %s\n",
 
   "verify.running": "正在执行打包前后全量对账校验（agentpack verify）...",
-  "verify.summary": "对账统计: source 共 %d 文件（core 加密 %d / public-assets %d / studio %d / actions %d / 漏打 %d）｜解码核验 %d 常驻页 + %d 按需文档｜校验引用 %d 短 ID + %d 磁盘资产｜zip %d 项\n",
+  "verify.summary": "对账统计: source 共 %d 文件（core 内置 %d / public-assets %d / studio %d / actions %d / 漏打 %d）｜校验 %d 常驻页 + %d 按需文档｜引用 %d 短 ID + %d 磁盘资产｜zip %d 项\n",
   "verify.pass": "打包验收通过：源码覆盖、解码路径、zip 一致性与实机冒烟均无错误。",
   "verify.fatal": "打包验收发现阻塞性 ERROR 项",
 
