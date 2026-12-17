@@ -25,8 +25,8 @@ type builtAction struct {
 	Cipher      []byte
 }
 
-// buildActionsForTarget 为指定目标平台编译全部配置的 Go / TS / Python 业务动作并做混淆
-func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t buildTarget) ([]builtAction, error) {
+// buildActionsForTarget 为指定目标平台编译全部配置的 Go / TS / Python 业务动作并做加密打包
+func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t buildTarget, defaultObfuscateGo string) ([]builtAction, error) {
 	if len(actions) == 0 {
 		return nil, nil
 	}
@@ -51,7 +51,11 @@ func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t b
 		rt := strings.ToLower(strings.TrimSpace(act.Runtime))
 		switch rt {
 		case "go":
-			if err := buildGoAction(entryPath, outBin, t); err != nil {
+			obfMode := defaultObfuscateGo
+			if act.Obfuscate {
+				obfMode = "on"
+			}
+			if err := buildGoAction(entryPath, outBin, t, obfMode); err != nil {
 				return nil, fmt.Errorf("编译 Go 动作 %q 失败: %w", act.Name, err)
 			}
 		case "ts", "js":
@@ -90,12 +94,7 @@ func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t b
 	return result, nil
 }
 
-func buildGoAction(entryPath, outBin string, t buildTarget) error {
-	goBin := findTool("go", "/opt/homebrew/bin/go", "/usr/local/go/bin/go")
-	if goBin == "" {
-		return fmt.Errorf("未找到 go 编译器，请先安装 Go")
-	}
-
+func buildGoAction(entryPath, outBin string, t buildTarget, obfuscateMode string) error {
 	info, err := os.Stat(entryPath)
 	if err != nil {
 		return fmt.Errorf("入口路径不存在 %s: %w", entryPath, err)
@@ -108,17 +107,8 @@ func buildGoAction(entryPath, outBin string, t buildTarget) error {
 		buildArg = filepath.Base(entryPath)
 	}
 
-	cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outBin, buildArg)
-	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(),
-		"CGO_ENABLED=0",
-		"GOOS="+t.goos,
-		"GOARCH="+t.goarch,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%v\n%s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	_, err = compileGoPackage(workDir, buildArg, outBin, t.goos, t.goarch, obfuscateMode)
+	return err
 }
 
 func buildTSAction(entryPath, outBin string, t buildTarget) error {

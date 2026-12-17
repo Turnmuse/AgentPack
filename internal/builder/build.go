@@ -26,13 +26,14 @@ type Options struct {
 }
 
 type Result struct {
-	ReleaseDir string
-	ZipPath    string
-	BackupDir  string
-	BuildKey   string
-	Stats      payload.Stats
-	BuiltFiles []string
-	HasWebDir  bool
+	ReleaseDir   string
+	ZipPath      string
+	BackupDir    string
+	BuildKey     string
+	Stats        payload.Stats
+	BuiltFiles   []string
+	HasWebDir    bool
+	ObfuscatedGo bool
 }
 
 
@@ -169,24 +170,33 @@ func Build(projectDir string, opts Options) (*Result, error) {
 		return nil, err
 	}
 
+	obfuscatedGo := false
 	for _, t := range targets {
 		outName := cfg.CoreCLI.BinaryPrefix + t.suffix
 		outPath := filepath.Join(binDir, outName)
 
 		if t.universalMac {
-			if err := buildUniversalMacCore(projectDir, coreSrcDir, outPath, cfg.Actions); err != nil {
+			usedGarble, err := buildUniversalMacCore(projectDir, coreSrcDir, outPath, cfg.Actions, cfg.Security.ObfuscateGo)
+			if err != nil {
 				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
 			}
+			if usedGarble {
+				obfuscatedGo = true
+			}
 		} else {
-			builtActs, err := buildActionsForTarget(projectDir, cfg.Actions, t)
+			builtActs, err := buildActionsForTarget(projectDir, cfg.Actions, t, cfg.Security.ObfuscateGo)
 			if err != nil {
 				return nil, fmt.Errorf("构建目标 %s/%s 的业务动作失败: %w", t.goos, t.goarch, err)
 			}
 			if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
 				return nil, err
 			}
-			if err := compileGoBinary(coreSrcDir, outPath, t.goos, t.goarch); err != nil {
+			usedGarble, err := compileGoBinary(coreSrcDir, outPath, t.goos, t.goarch, cfg.Security.ObfuscateGo)
+			if err != nil {
 				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
+			}
+			if usedGarble {
+				obfuscatedGo = true
 			}
 		}
 		builtFiles = append(builtFiles, filepath.ToSlash(filepath.Join(".agents", "bin", outName)))
@@ -320,13 +330,14 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 
 	return &Result{
-		ReleaseDir: releaseDir,
-		ZipPath:    zipPath,
-		BackupDir:  backupDir,
-		BuildKey:   buildKey,
-		Stats:      bundle.Stats,
-		BuiltFiles: builtFiles,
-		HasWebDir:  hasWebDir,
+		ReleaseDir:   releaseDir,
+		ZipPath:      zipPath,
+		BackupDir:    backupDir,
+		BuildKey:     buildKey,
+		Stats:        bundle.Stats,
+		BuiltFiles:   builtFiles,
+		HasWebDir:    hasWebDir,
+		ObfuscatedGo: obfuscatedGo,
 	}, nil
 }
 
@@ -372,51 +383,56 @@ func hasLipo() bool {
 	return err == nil
 }
 
-func buildUniversalMacCore(projectDir, coreSrcDir, outPath string, actions []config.ActionConfig) error {
+func buildUniversalMacCore(projectDir, coreSrcDir, outPath string, actions []config.ActionConfig, obfuscateMode string) (bool, error) {
 	for _, act := range actions {
 		rt := strings.ToLower(strings.TrimSpace(act.Runtime))
 		if rt == "python" || rt == "py" {
 			t := buildTarget{goos: "darwin", goarch: runtime.GOARCH, suffix: "-mac"}
-			builtActs, err := buildActionsForTarget(projectDir, actions, t)
+			builtActs, err := buildActionsForTarget(projectDir, actions, t, obfuscateMode)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
-				return err
+				return false, err
 			}
-			return compileGoBinary(coreSrcDir, outPath, "darwin", runtime.GOARCH)
+			return compileGoBinary(coreSrcDir, outPath, "darwin", runtime.GOARCH, obfuscateMode)
 		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "agentpack-univ-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.RemoveAll(tmpDir)
 
+	usedGarble := false
 	var sliceBins []string
 	for _, arch := range []string{"arm64", "amd64"} {
 		t := buildTarget{goos: "darwin", goarch: arch, suffix: "-mac"}
-		builtActs, err := buildActionsForTarget(projectDir, actions, t)
+		builtActs, err := buildActionsForTarget(projectDir, actions, t, obfuscateMode)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
-			return err
+			return false, err
 		}
 		archOut := filepath.Join(tmpDir, "core-"+arch)
-		if err := compileGoBinary(coreSrcDir, archOut, "darwin", arch); err != nil {
-			return err
+		g, err := compileGoBinary(coreSrcDir, archOut, "darwin", arch, obfuscateMode)
+		if err != nil {
+			return false, err
+		}
+		if g {
+			usedGarble = true
 		}
 		sliceBins = append(sliceBins, archOut)
 	}
 
 	cmd := exec.Command("lipo", "-create", "-output", outPath, sliceBins[0], sliceBins[1])
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("lipo 合并 Universal Binary 失败: %v\n%s", err, string(out))
+		return false, fmt.Errorf("lipo 合并 Universal Binary 失败: %v\n%s", err, string(out))
 	}
 	_ = os.Chmod(outPath, 0755)
-	return nil
+	return usedGarble, nil
 }
 
 func buildStudioCLI(cfg *config.Config, webSrcRoot string, targets []buildTarget, binDir, buildTime string) ([]string, error) {
@@ -471,11 +487,11 @@ func buildStudioCLI(cfg *config.Config, webSrcRoot string, targets []buildTarget
 		outName := prefix + t.suffix
 		outPath := filepath.Join(binDir, outName)
 		if t.universalMac {
-			if err := buildUniversalMacSimple(studioSrcDir, outPath); err != nil {
+			if err := buildUniversalMacSimple(studioSrcDir, outPath, cfg.Security.ObfuscateGo); err != nil {
 				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
 			}
 		} else {
-			if err := compileGoBinary(studioSrcDir, outPath, t.goos, t.goarch); err != nil {
+			if _, err := compileGoBinary(studioSrcDir, outPath, t.goos, t.goarch, cfg.Security.ObfuscateGo); err != nil {
 				return nil, fmt.Errorf("编译 %s 失败: %w", outName, err)
 			}
 		}
@@ -484,7 +500,7 @@ func buildStudioCLI(cfg *config.Config, webSrcRoot string, targets []buildTarget
 	return built, nil
 }
 
-func buildUniversalMacSimple(srcDir, outPath string) error {
+func buildUniversalMacSimple(srcDir, outPath, obfuscateMode string) error {
 	tmpDir, err := os.MkdirTemp("", "agentpack-studio-univ-*")
 	if err != nil {
 		return err
@@ -494,7 +510,7 @@ func buildUniversalMacSimple(srcDir, outPath string) error {
 	var slices []string
 	for _, arch := range []string{"arm64", "amd64"} {
 		archOut := filepath.Join(tmpDir, "bin-"+arch)
-		if err := compileGoBinary(srcDir, archOut, "darwin", arch); err != nil {
+		if _, err := compileGoBinary(srcDir, archOut, "darwin", arch, obfuscateMode); err != nil {
 			return err
 		}
 		slices = append(slices, archOut)
@@ -590,35 +606,70 @@ func buildEndUserTemplateVars(cfg *config.Config, targets []buildTarget, buildKe
 	}
 }
 
-func compileGoBinary(srcDir, outPath, goos, goarch string) error {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		for _, candidate := range []string{"/opt/homebrew/bin/go", "/usr/local/go/bin/go"} {
-			if _, statErr := os.Stat(candidate); statErr == nil {
-				goBin = candidate
-				break
-			}
-		}
-	}
+// resolveGoCompiler 按 obfuscateMode（auto / on / off）解析 Go 编译器：优先支持 garble 开源代码混淆，未安装时 auto 模式平滑回退标准 go build
+func resolveGoCompiler(mode string) (bin string, useGarble bool, goDir string, err error) {
+	goBin := findTool("go", "/opt/homebrew/bin/go", "/usr/local/go/bin/go")
 	if goBin == "" {
-		return fmt.Errorf("未找到 go 编译器，请先安装 Go（例如 brew install go）")
+		return "", false, "", fmt.Errorf("未找到 go 编译器，请先安装 Go（例如 brew install go）")
 	}
+	goDir = filepath.Dir(goBin)
 
-	cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, ".")
-	cmd.Dir = srcDir
-	cmd.Env = append(os.Environ(),
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "off" {
+		return goBin, false, goDir, nil
+	}
+	home, _ := os.UserHomeDir()
+	garbleBin := findTool("garble",
+		filepath.Join(home, "go", "bin", "garble"),
+		"/opt/homebrew/bin/garble",
+		"/usr/local/bin/garble",
+	)
+	if garbleBin != "" {
+		return garbleBin, true, goDir, nil
+	}
+	if m == "on" {
+		return "", false, "", fmt.Errorf("已配置强制 Go 代码混淆 (security.obfuscateGo=on)，但本机未安装 garble；请先执行: go install mvdan.cc/garble@latest")
+	}
+	return goBin, false, goDir, nil
+}
+
+func compileGoPackage(workDir, buildArg, outPath, goos, goarch, obfuscateMode string) (bool, error) {
+	compilerBin, useGarble, goDir, err := resolveGoCompiler(obfuscateMode)
+	if err != nil {
+		return false, err
+	}
+	var args []string
+	if useGarble {
+		args = []string{"-literals", "-tiny", "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, buildArg}
+	} else {
+		args = []string{"build", "-trimpath", "-ldflags=-s -w", "-o", outPath, buildArg}
+	}
+	cmd := exec.Command(compilerBin, args...)
+	cmd.Dir = workDir
+	env := append(os.Environ(),
 		"CGO_ENABLED=0",
 		"GOOS="+goos,
 		"GOARCH="+goarch,
 	)
+	if goDir != "" {
+		curPath := os.Getenv("PATH")
+		if !strings.Contains(curPath, goDir) {
+			env = append(env, "PATH="+goDir+string(os.PathListSeparator)+curPath)
+		}
+	}
+	cmd.Env = env
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%v\n%s", err, string(output))
+		return useGarble, fmt.Errorf("%v\n%s", err, string(output))
 	}
 	if goos != "windows" {
 		_ = os.Chmod(outPath, 0755)
 	}
-	return nil
+	return useGarble, nil
+}
+
+func compileGoBinary(srcDir, outPath, goos, goarch, obfuscateMode string) (bool, error) {
+	return compileGoPackage(srcDir, ".", outPath, goos, goarch, obfuscateMode)
 }
 
 // syncPostBuildPackagedRoots 将 hooks.postBuild 在成品根目录创建的合法顶层条目写入 .agents/workspace.json，

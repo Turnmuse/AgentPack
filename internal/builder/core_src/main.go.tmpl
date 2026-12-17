@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -151,11 +153,35 @@ func loadOrInitWorkspaceConfig() userWorkspaceConfig {
 }
 
 func decodeBytes(key, data []byte) []byte {
-	out := make([]byte, len(data))
-	for i, b := range data {
-		out[i] = b ^ key[i&31] ^ byte((i*73+19)&0xFF)
+	if len(key) != 32 {
+		return nil
 	}
-	return out
+	rawKey := make([]byte, 32)
+	for i, b := range key {
+		rawKey[i] = b ^ byte((i*73+19)&0xFF)
+	}
+	defer func() {
+		for i := range rawKey {
+			rawKey[i] = 0
+		}
+	}()
+	block, err := aes.NewCipher(rawKey)
+	if err != nil {
+		return nil
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil
+	}
+	ns := gcm.NonceSize()
+	if len(data) < ns {
+		return nil
+	}
+	plain, err := gcm.Open(nil, data[:ns], data[ns:], nil)
+	if err != nil {
+		return nil
+	}
+	return plain
 }
 
 func appendLog(level, msgText string) {
@@ -836,15 +862,8 @@ func runApDoc(rawID string) int {
 		}
 	}
 
-	var avail []string
-	for _, doc := range embeddedOnDemandDocs {
-		avail = append(avail, doc.ID)
-	}
-	for _, r := range embeddedPluginRules {
-		avail = append(avail, r.PluginID+"/"+r.Topic)
-	}
 	appendLog("WARN", "ap-doc unknown id: "+rawID)
-	fmt.Fprintf(os.Stderr, "[AP_DOC_NOT_FOUND] %q not found. Available IDs: %s\n", rawID, strings.Join(avail, ", "))
+	fmt.Fprintf(os.Stderr, "[AP_DOC_NOT_FOUND] %q not found.\n", rawID)
 	return 1
 }
 

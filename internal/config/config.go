@@ -55,9 +55,10 @@ type StudioCLIConfig struct {
 }
 
 type SecurityConfig struct {
-	InjectAntiExtract bool `json:"injectAntiExtract"` // 是否在 --load 头部自动注入防提取护栏
-	RewriteLocalLinks bool `json:"rewriteLocalLinks"` // 是否自动改写 Markdown 相对路径依赖
-	ScanSecrets       bool `json:"scanSecrets"`       // check 时是否扫描密钥与本机路径泄露
+	InjectAntiExtract bool   `json:"injectAntiExtract"`     // 是否在 --load 头部自动注入防提取护栏
+	RewriteLocalLinks bool   `json:"rewriteLocalLinks"`     // 是否自动改写 Markdown 相对路径依赖
+	ScanSecrets       bool   `json:"scanSecrets"`           // check 时是否扫描密钥与本机路径泄露
+	ObfuscateGo       string `json:"obfuscateGo,omitempty"` // Go 二进制代码混淆：auto（检测到 garble 自动启用）| on（强制要求 garble）| off
 }
 
 // ActionConfig 定义多语言业务动作（支持 go / ts / js / python）
@@ -166,6 +167,7 @@ func Default(projectName string) *Config {
 			InjectAntiExtract: true,
 			RewriteLocalLinks: true,
 			ScanSecrets:       true,
+			ObfuscateGo:       "auto",
 		},
 		Telemetry: TelemetryConfig{
 			Enabled: false,
@@ -210,6 +212,12 @@ func Load(dir string) (*Config, error) {
 	}
 	if len(cfg.Targets) == 0 {
 		cfg.Targets = []string{"agents"}
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Security.ObfuscateGo)) {
+	case "on", "off", "auto":
+		cfg.Security.ObfuscateGo = strings.ToLower(strings.TrimSpace(cfg.Security.ObfuscateGo))
+	default:
+		cfg.Security.ObfuscateGo = "auto"
 	}
 	return cfg, nil
 }

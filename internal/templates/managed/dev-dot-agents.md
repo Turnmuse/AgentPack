@@ -65,7 +65,7 @@
 | `sourceDir` / `releaseDir` | `"source"` / `"build"` | 业务源目录与打包发布输出目录（成品目录与 `.zip` 统一输出至 `build/<name>-v<version>`） |
 | `loading.always` / `loading.onDemand` | `["rules"]` / `["templates","references"]` | 控制 `source/` 下各目录的默认加载层级（相对 `sourceDir`，最长前缀优先） |
 | `coreCli.binaryPrefix` / `coreCli.maxChars` | `"core"` / `11000` | 核心二进制前缀与单页安全字符上限（Unicode 字符计） |
-| `security.injectAntiExtract` / `rewriteLocalLinks` / `scanSecrets` | `true` | 防提取护栏注入、相对路径自动改写、密钥与本机绝对路径体检开关 |
+| `security.injectAntiExtract` / `rewriteLocalLinks` / `scanSecrets` / `obfuscateGo` | `true` / `"auto"` | 防提取护栏注入、相对路径自动改写、密钥与本机绝对路径体检、Go 二进制 `garble` 混淆开关（`auto`\|`on`\|`off`） |
 | `actions[]` | `[]` | 多语言内嵌业务动作列表，每项含 `name`、`description`、`runtime`（`go`/`ts`/`js`/`python`）、`entry`、`args` |
 | `hooks.postBuild` | `null` | 可选：打包完成后、`.zip` 压缩前执行的单文件跨平台钩子（支持 `.py` / `.mjs` / `.go`，写字符串路径或 `{script, timeoutSecs}`，自动传入成品路径参数与 `AGENTPACK_RELEASE_DIR`） |
 | `studioCli.enabled` / `webDir` / `idleTimeoutMins` | `false` / `"web"` / `30` | 可选：后台静态预览 CLI 开关、网页目录与无操作自动退出分钟数（关闭页面 1 分钟内快退） |

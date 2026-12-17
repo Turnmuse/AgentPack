@@ -72,7 +72,8 @@ updated: 2026-12-16 02:25
   "security": {
     "injectAntiExtract": true,
     "rewriteLocalLinks": true,
-    "scanSecrets": true
+    "scanSecrets": true,
+    "obfuscateGo": "auto"
   },
   "actions": [
     {
@@ -186,6 +187,6 @@ updated: 2026-12-16 02:25
 | `internal/scaffold` | `Init(targetDir, projectName)` | 开发者工作区初始化与初始 `source/` 索引自动登记 |
 | `internal/payload` | `IsPackableSourceRel(...)`, `NewPathResolver(...)`, `GenerateStableDocID(...)`, `Compile(...)`, `Collect(...)`, `EstimateTokens(...)` | 多级自由 `source/` 资产收集、跨版本 FNV-1a 稳定短 ID、语言无关命令行 Token 与目录前缀改写、反提取边界声明与 Token 估算 |
 | `internal/checker` | `Run(projectDir)` | 多级路径断链、分片评估、密钥与本机路径、多语言动作及防套壳全面体检 |
-| `internal/security` | `Obfuscate(plain)`, `FormatGoByteSlice(b)` | 32 字节密钥流 + 位置扰动混淆 |
+| `internal/security` | `Obfuscate(plain)`, `Deobfuscate(key, sealed)`, `FormatGoByteSlice(b)` | 标准库 AES-256-GCM 加密 + 掩码密钥防篡改 |
 | `internal/builder` | `Build(projectDir, opts)` | 动作编译、`core` 代码生成（含 CWD 锚定与 `workspace.json` 动态雷达）、macOS Universal 2 合并与纯净 `.zip` 打包 |
 | `internal/logger` | `Init(verbose)`, `Info/Warn/Error(...)`, `LogPath()`, `Close()` | 结构化排障日志（`log/slog`） |

@@ -228,6 +228,11 @@ func main() {
 		fmt.Print(i18n.T("build.canary", res.Stats.HasCanary))
 		fmt.Print(i18n.T("build.payload_size", res.Stats.AlwaysDocs, res.Stats.ChunkCount, res.Stats.PayloadChars, res.Stats.OnDemandDocs, res.Stats.OnDemandChars))
 		fmt.Print(i18n.T("build.payload_tokens", payload.FormatTokenEstimate(res.Stats.EstimatedTokens)))
+		if res.ObfuscatedGo {
+			fmt.Println("  Go Obfuscation: garble (-literals -tiny) + AES-256-GCM")
+		} else {
+			fmt.Println("  Go Obfuscation: standard go build + AES-256-GCM (run `go install mvdan.cc/garble@latest` to auto-enable Go code obfuscation)")
+		}
 		fmt.Println(cCyan("========================================================"))
 
 	case "verify":
