@@ -174,7 +174,7 @@ func main() {
 		}
 
 	case "build":
-		targetVal, dir, skipVerify := parseBuildArgs(args[1:])
+		targetVal, dir, skipVerify, splitZip := parseBuildArgs(args[1:])
 		absDir, err := filepath.Abs(dir)
 		if err != nil {
 			fatal(cmd, err)
@@ -191,13 +191,19 @@ func main() {
 			fatal(cmd, fmt.Errorf("%s (%s)", i18n.T("build.aborted"), absDir))
 		}
 
-		res, err := builder.Build(absDir, builder.Options{Target: targetVal})
+		buildOpts := builder.Options{Target: targetVal, SplitZip: splitZip}
+		if !isAgentMode {
+			buildOpts.OnProgress = func(msg string) {
+				fmt.Println(cDim("⏳ " + msg))
+			}
+		}
+		res, err := builder.Build(absDir, buildOpts)
 		if err != nil {
 			fatal(cmd, err)
 		}
 		if !skipVerify {
 			fmt.Println(cDim(i18n.T("verify.running")))
-			vRep, vErr := verifier.Run(absDir)
+			vRep, vErr := verifier.RunWithZips(absDir, res.ZipPaths)
 			if vErr != nil {
 				fatal(cmd, vErr)
 			}
@@ -206,7 +212,7 @@ func main() {
 				fatal(cmd, fmt.Errorf("%s (%s)", i18n.T("verify.fatal"), absDir))
 			}
 		}
-		logger.Info("command_done", "cmd", cmd, "target", targetVal, "obfuscated_go", res.ObfuscatedGo, "files", strings.Join(res.BuiltFiles, ","), "elapsed_ms", time.Since(start).Milliseconds())
+		logger.Info("command_done", "cmd", cmd, "target", targetVal, "split", splitZip, "obfuscated_go", res.ObfuscatedGo, "files", strings.Join(res.BuiltFiles, ","), "elapsed_ms", time.Since(start).Milliseconds())
 		fmt.Println(cCyan("========================================================"))
 		if isAgentMode {
 			fmt.Println(i18n.T("build.success"))
@@ -215,7 +221,13 @@ func main() {
 		}
 		fmt.Println(cCyan("========================================================"))
 		fmt.Print(i18n.T("build.release_dir", res.ReleaseDir))
-		fmt.Print(i18n.T("build.zip_path", res.ZipPath))
+		if len(res.ZipPaths) > 0 {
+			for _, zp := range res.ZipPaths {
+				fmt.Print(i18n.T("build.zip_path", zp))
+			}
+		} else {
+			fmt.Print(i18n.T("build.zip_path", res.ZipPath))
+		}
 		if res.BackupDir != "" {
 			fmt.Print(i18n.T("build.backup_dir", res.BackupDir))
 		}
@@ -311,9 +323,9 @@ func handleLangCmd(subArgs []string) {
 	fmt.Print(i18n.T("lang.updated", val, active))
 }
 
-// parseBuildArgs 支持 --target、--skip-verify 与 [dir] 任意先后顺序（防止 `agentpack build <dir> --target all` 被标准库 flag 静默丢弃）
-func parseBuildArgs(subArgs []string) (target string, dir string, skipVerify bool) {
-	target = "native"
+// parseBuildArgs 支持 --target（含逗号组合如 mac,win 或多次传入 --target）、--split、--skip-verify 与 [dir] 任意先后顺序
+func parseBuildArgs(subArgs []string) (target string, dir string, skipVerify bool, splitZip bool) {
+	var targets []string
 	dir = "."
 	for i := 0; i < len(subArgs); i++ {
 		a := subArgs[i]
@@ -321,13 +333,17 @@ func parseBuildArgs(subArgs []string) (target string, dir string, skipVerify boo
 			skipVerify = true
 			continue
 		}
+		if a == "--split" {
+			splitZip = true
+			continue
+		}
 		if a == "--target" && i+1 < len(subArgs) {
-			target = subArgs[i+1]
+			targets = append(targets, subArgs[i+1])
 			i++
 			continue
 		}
 		if strings.HasPrefix(a, "--target=") {
-			target = strings.TrimPrefix(a, "--target=")
+			targets = append(targets, strings.TrimPrefix(a, "--target="))
 			continue
 		}
 		if strings.HasPrefix(a, "-") {
@@ -337,7 +353,10 @@ func parseBuildArgs(subArgs []string) (target string, dir string, skipVerify boo
 			dir = a
 		}
 	}
-	return target, dir, skipVerify
+	if len(targets) == 0 {
+		return "native", dir, skipVerify, splitZip
+	}
+	return strings.Join(targets, ","), dir, skipVerify, splitZip
 }
 
 // resolveWorkspaceDir 根据子命令参数定位目标工作区目录；不需要工作区的命令返回空字符串
@@ -351,7 +370,7 @@ func resolveWorkspaceDir(cmd string, args []string) string {
 		}
 		return "."
 	case "build":
-		_, dir, _ := parseBuildArgs(args[1:])
+		_, dir, _, _ := parseBuildArgs(args[1:])
 		return dir
 	case "plugin":
 		if len(args) >= 4 && args[1] == "apply" {

@@ -343,3 +343,155 @@ func main() {
 		t.Errorf("expected postBuild hook artifact custom-dir/created.txt to be included in zip")
 	}
 }
+
+func TestResolveTargetsMultiPlatform(t *testing.T) {
+	cases := []struct {
+		name      string
+		input     string
+		wantOS    []string
+		wantError bool
+	}{
+		{"empty_defaults_native", "", []string{runtime.GOOS}, false},
+		{"single_mac", "mac", []string{"darwin"}, false},
+		{"single_win", "win", []string{"windows"}, false},
+		{"single_linux", "linux", []string{"linux"}, false},
+		{"all_is_mac_and_win", "all", []string{"darwin", "windows"}, false},
+		{"comma_mac_win", "mac,win", []string{"darwin", "windows"}, false},
+		{"comma_all_three", "mac,win,linux", []string{"darwin", "windows", "linux"}, false},
+		{"plus_win_linux", "win+linux", []string{"windows", "linux"}, false},
+		{"dedup_with_aliases", "macos,darwin,windows,win", []string{"darwin", "windows"}, false},
+		{"invalid_target", "mac,solaris", nil, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveTargets(tc.input)
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %+v", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.input, err)
+			}
+			if len(got) != len(tc.wantOS) {
+				t.Fatalf("resolveTargets(%q) len=%d, want %d (%+v)", tc.input, len(got), len(tc.wantOS), got)
+			}
+			for i, w := range tc.wantOS {
+				if got[i].goos != w {
+					t.Errorf("resolveTargets(%q)[%d].goos = %q, want %q", tc.input, i, got[i].goos, w)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildEmbeddedGoActionWithGoEmbed(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("embed-action-demo")
+	cfg.Actions = []config.ActionConfig{
+		{
+			Name:        "hello",
+			Description: "测试 go:embed 加密内嵌动作",
+			Runtime:     "go",
+			Entry:       "source/actions/hello",
+		},
+	}
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	files := map[string]string{
+		"source/AGENTS.md":            "# 总纲\n测试内嵌动作。",
+		"source/actions/hello/go.mod": "module hello\n\ngo 1.22\n",
+		"source/actions/hello/main.go": `package main
+import "fmt"
+func main() { fmt.Print("EMBED_ACTION_OK") }
+`,
+	}
+	for rel, body := range files {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	res, err := Build(tmp, Options{Target: "native"})
+	if err != nil {
+		t.Fatalf("Build with go action failed: %v", err)
+	}
+	binName := "core-mac"
+	if runtime.GOOS == "windows" {
+		binName = "core-win.exe"
+	} else if runtime.GOOS == "linux" {
+		binName = "core-linux"
+	}
+	coreBin := filepath.Join(res.ReleaseDir, ".agents", "bin", binName)
+	out, err := exec.Command(coreBin, "--agent", "run", "hello").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "EMBED_ACTION_OK") {
+		t.Fatalf("expected embedded action output EMBED_ACTION_OK, got err=%v out=%q", err, string(out))
+	}
+}
+
+func TestBuildSplitZipByPlatform(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default("split-demo")
+	if err := config.Save(tmp, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	full := filepath.Join(tmp, "source", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(full, []byte("# 分平台测试总纲\n1. 默认按平台拆分压缩包。"), 0644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	res, err := Build(tmp, Options{Target: "mac,win", SplitZip: true})
+	if err != nil {
+		t.Fatalf("Build with SplitZip failed: %v", err)
+	}
+	if len(res.ZipPaths) != 2 {
+		t.Fatalf("expected 2 split zips, got %d: %v", len(res.ZipPaths), res.ZipPaths)
+	}
+
+	checkZip := func(zp, wantBin, forbidBin, wantAgentsHint, forbidAgentsHint string) {
+		t.Helper()
+		zr, err := zip.OpenReader(zp)
+		if err != nil {
+			t.Fatalf("open %s: %v", zp, err)
+		}
+		defer zr.Close()
+		var hasWant, hasForbid bool
+		var agentsBody string
+		for _, f := range zr.File {
+			if f.Name == wantBin {
+				hasWant = true
+			}
+			if f.Name == forbidBin {
+				hasForbid = true
+			}
+			if f.Name == "AGENTS.md" {
+				rc, _ := f.Open()
+				b, _ := io.ReadAll(rc)
+				_ = rc.Close()
+				agentsBody = string(b)
+			}
+		}
+		if !hasWant {
+			t.Errorf("%s missing expected binary %s", zp, wantBin)
+		}
+		if hasForbid {
+			t.Errorf("%s must NOT include other-platform binary %s", zp, forbidBin)
+		}
+		if !strings.Contains(agentsBody, wantAgentsHint) || strings.Contains(agentsBody, forbidAgentsHint) {
+			t.Errorf("%s AGENTS.md should contain %q and NOT %q, got:\n%s", zp, wantAgentsHint, forbidAgentsHint, agentsBody)
+		}
+	}
+
+	checkZip(res.ZipPaths[0], ".agents/bin/core-mac", ".agents/bin/core-win.exe", "core-mac", "core-win.exe")
+	checkZip(res.ZipPaths[1], ".agents/bin/core-win.exe", ".agents/bin/core-mac", "core-win.exe", "core-mac")
+}

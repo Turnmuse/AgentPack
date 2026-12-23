@@ -1,6 +1,8 @@
 package builder
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -21,6 +23,7 @@ type builtAction struct {
 	Runtime     string
 	Hash        string
 	IsWindows   bool
+	Compressed  bool
 	Key         []byte
 	Cipher      []byte
 }
@@ -76,7 +79,18 @@ func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t b
 		}
 		sum := sha256.Sum256(raw)
 		shortHash := hex.EncodeToString(sum[:6])
-		key, cipher, err := security.Obfuscate(raw)
+
+		// 先 gzip 压缩再 AES-256-GCM 加密，大幅缩减内嵌二进制体积且不降低加密/混淆强度
+		payloadBytes := raw
+		compressed := false
+		var gzBuf bytes.Buffer
+		if gzW, gErr := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); gErr == nil {
+			if _, wErr := gzW.Write(raw); wErr == nil && gzW.Close() == nil && gzBuf.Len() < len(raw) {
+				payloadBytes = gzBuf.Bytes()
+				compressed = true
+			}
+		}
+		key, cipher, err := security.Obfuscate(payloadBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -87,6 +101,7 @@ func buildActionsForTarget(projectDir string, actions []config.ActionConfig, t b
 			Runtime:     rt,
 			Hash:        shortHash,
 			IsWindows:   t.goos == "windows",
+			Compressed:  compressed,
 			Key:         key,
 			Cipher:      cipher,
 		})
@@ -198,31 +213,57 @@ func findTool(name string, fallbacks ...string) string {
 	return ""
 }
 
-// generateActionsGo 生成内嵌动作注册表 Go 源码（单独文件 actions_gen.go）
-func generateActionsGo(actions []builtAction) string {
+// writeActionsGenGo 将已混淆且经 AES-256-GCM 加密的内嵌动作密文落盘并通过 //go:embed 写入 actions_gen.go，
+// 避免大体积二进制展开为数千万字节的 []byte 字面量源码拖慢 Go 编译器与 garble AST 处理。
+func writeActionsGenGo(coreSrcDir string, actions []builtAction) error {
+	embedDir := filepath.Join(coreSrcDir, "embedded_actions")
+	if err := os.RemoveAll(embedDir); err != nil {
+		return err
+	}
+	if len(actions) > 0 {
+		if err := os.MkdirAll(embedDir, 0755); err != nil {
+			return err
+		}
+	}
+
 	var sb strings.Builder
 	sb.WriteString("package main\n\n")
+	if len(actions) > 0 {
+		sb.WriteString("import _ \"embed\"\n\n")
+		for i, a := range actions {
+			relFile := fmt.Sprintf("embedded_actions/act_%d.bin", i)
+			absFile := filepath.Join(coreSrcDir, filepath.FromSlash(relFile))
+			if err := os.WriteFile(absFile, a.Cipher, 0644); err != nil {
+				return err
+			}
+			sb.WriteString(fmt.Sprintf("//go:embed %s\n", relFile))
+			sb.WriteString(fmt.Sprintf("var embeddedActionData%d []byte\n\n", i))
+		}
+	}
+
 	sb.WriteString("type embeddedAction struct {\n")
 	sb.WriteString("\tName        string\n")
 	sb.WriteString("\tDescription string\n")
 	sb.WriteString("\tRuntime     string\n")
 	sb.WriteString("\tHash        string\n")
 	sb.WriteString("\tIsWindows   bool\n")
+	sb.WriteString("\tCompressed  bool\n")
 	sb.WriteString("\tKey         []byte\n")
 	sb.WriteString("\tData        []byte\n")
 	sb.WriteString("}\n\n")
 	sb.WriteString("var embeddedActions = map[string]embeddedAction{\n")
-	for _, a := range actions {
+	for i, a := range actions {
 		sb.WriteString(fmt.Sprintf("\t%q: {\n", a.Name))
 		sb.WriteString(fmt.Sprintf("\t\tName:        %q,\n", a.Name))
 		sb.WriteString(fmt.Sprintf("\t\tDescription: %q,\n", a.Description))
 		sb.WriteString(fmt.Sprintf("\t\tRuntime:     %q,\n", a.Runtime))
 		sb.WriteString(fmt.Sprintf("\t\tHash:        %q,\n", a.Hash))
 		sb.WriteString(fmt.Sprintf("\t\tIsWindows:   %v,\n", a.IsWindows))
+		sb.WriteString(fmt.Sprintf("\t\tCompressed:  %v,\n", a.Compressed))
 		sb.WriteString(fmt.Sprintf("\t\tKey:         %s,\n", security.FormatGoByteSlice(a.Key)))
-		sb.WriteString(fmt.Sprintf("\t\tData:        %s,\n", security.FormatGoByteSlice(a.Cipher)))
+		sb.WriteString(fmt.Sprintf("\t\tData:        embeddedActionData%d,\n", i))
 		sb.WriteString("\t},\n")
 	}
 	sb.WriteString("}\n")
-	return sb.String()
+	return os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(sb.String()), 0644)
 }

@@ -22,12 +22,15 @@ import (
 )
 
 type Options struct {
-	Target string // native | mac | win | linux | all
+	Target     string           // native | mac | win | linux | all，支持逗号/加号组合如 mac,win 或 mac,win,linux
+	SplitZip   bool             // 为 true 时按目标平台分别产出 <name>-v<ver>-mac.zip / -win.zip / -linux.zip
+	OnProgress func(msg string) // 可选：构建阶段进度回调（人机终端实时提示，避免长时间静默）
 }
 
 type Result struct {
 	ReleaseDir   string
-	ZipPath      string
+	ZipPath      string   // 主成品压缩包路径（SplitZip=true 时为首个分平台包路径）
+	ZipPaths     []string // 本次构建产出的全部成品压缩包路径
 	BackupDir    string
 	BuildKey     string
 	Stats        payload.Stats
@@ -84,8 +87,16 @@ func Build(projectDir string, opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	targets := resolveTargets(opts.Target)
+	targets, err := resolveTargets(opts.Target)
+	if err != nil {
+		return nil, err
+	}
 	var builtFiles []string
+	emitProgress := func(format string, args ...any) {
+		if opts.OnProgress != nil {
+			opts.OnProgress(fmt.Sprintf(format, args...))
+		}
+	}
 
 	// 从全局受管模板索引渲染最终用户侧全英文受管入口（明牌写入编译期确定的分片指令与 --agent --k=<buildKey>）
 	tplVars := buildEndUserTemplateVars(cfg, targets, buildKey, len(bundle.AlwaysChunks))
@@ -171,9 +182,14 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 
 	obfuscatedGo := false
-	for _, t := range targets {
+	for idx, t := range targets {
 		outName := cfg.CoreCLI.BinaryPrefix + t.suffix
 		outPath := filepath.Join(binDir, outName)
+		archLabel := t.goos + "/" + t.goarch
+		if t.universalMac {
+			archLabel = "darwin/arm64+amd64 Universal 2"
+		}
+		emitProgress("[%d/%d] 正在编译核心 CLI 与内嵌动作: %s (%s)...", idx+1, len(targets), outName, archLabel)
 
 		if t.universalMac {
 			usedGarble, err := buildUniversalMacCore(projectDir, coreSrcDir, outPath, cfg.Actions, cfg.Security.ObfuscateGo)
@@ -188,7 +204,7 @@ func Build(projectDir string, opts Options) (*Result, error) {
 			if err != nil {
 				return nil, fmt.Errorf("构建目标 %s/%s 的业务动作失败: %w", t.goos, t.goarch, err)
 			}
-			if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
+			if err := writeActionsGenGo(coreSrcDir, builtActs); err != nil {
 				return nil, err
 			}
 			usedGarble, err := compileGoBinary(coreSrcDir, outPath, t.goos, t.goarch, cfg.Security.ObfuscateGo)
@@ -214,6 +230,7 @@ func Build(projectDir string, opts Options) (*Result, error) {
 			return nil, fmt.Errorf("已启用 studioCli，但未找到静态网页入口 %s: %w", filepath.Join(webSrcRoot, "index.html"), err)
 		}
 		hasWebDir = true
+		emitProgress("正在编译预览服务 CLI (%s)...", cfg.StudioCLI.BinaryPrefix)
 		studioFiles, sErr := buildStudioCLI(cfg, webSrcRoot, targets, binDir, buildTime)
 		if sErr != nil {
 			return nil, fmt.Errorf("构建 studio 预览服务失败: %w", sErr)
@@ -303,18 +320,56 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	}
 
 	// 4. 直接从干净临时目录打包成品 zip（100% 纯净，绝不混入现有目录中的本地用户文件，先写 .tmp 再原子替换）
-	zipPath := filepath.Join(buildBaseDir, pkgName+".zip")
-	tmpZipPath := zipPath + ".tmp"
-	if err := createReleaseZip(stagingDir, tmpZipPath); err != nil {
-		_ = os.Remove(tmpZipPath)
-		return nil, err
+	var zipPaths []string
+	if opts.SplitZip {
+		for idx, t := range targets {
+			pTag := platformZipTag(t.goos)
+			zp := filepath.Join(buildBaseDir, pkgName+"-"+pTag+".zip")
+			emitProgress("[%d/%d] 正在打包平台压缩包: %s...", idx+1, len(targets), filepath.Base(zp))
+			tmpZp := zp + ".tmp"
+			// 为单平台 zip 生成只含该平台命令的受管入口文档（共享同一 buildKey）
+			pVars := buildEndUserTemplateVars(cfg, []buildTarget{t}, buildKey, len(bundle.AlwaysChunks))
+			overrides := map[string][]byte{}
+			if pRoot, _, rErr := templates.RenderByID("user-root-agents", pVars); rErr == nil {
+				overrides["AGENTS.md"] = []byte(pRoot.ManagedBlock + "\n")
+			}
+			if pClaude, _, rErr := templates.RenderByID("user-root-claude", pVars); rErr == nil {
+				overrides["CLAUDE.md"] = []byte(pClaude.ManagedBlock + "\n")
+			}
+			if pDot, _, rErr := templates.RenderByID("user-dot-agents", pVars); rErr == nil {
+				overrides[".agents/AGENTS.md"] = []byte(pDot.ManagedBlock + "\n")
+			}
+			if err := createReleaseZipFiltered(stagingDir, tmpZp, t.suffix, overrides); err != nil {
+				_ = os.Remove(tmpZp)
+				return nil, err
+			}
+			if err := os.Rename(tmpZp, zp); err != nil {
+				_ = os.Remove(tmpZp)
+				return nil, err
+			}
+			zipPaths = append(zipPaths, zp)
+		}
+	} else {
+		emitProgress("正在打包纯净发布压缩包 (.zip)...")
+		zipPath := filepath.Join(buildBaseDir, pkgName+".zip")
+		tmpZipPath := zipPath + ".tmp"
+		if err := createReleaseZip(stagingDir, tmpZipPath); err != nil {
+			_ = os.Remove(tmpZipPath)
+			return nil, err
+		}
+		if err := os.Rename(tmpZipPath, zipPath); err != nil {
+			_ = os.Remove(tmpZipPath)
+			return nil, err
+		}
+		zipPaths = []string{zipPath}
 	}
-	if err := os.Rename(tmpZipPath, zipPath); err != nil {
-		_ = os.Remove(tmpZipPath)
-		return nil, err
+	zipPath := ""
+	if len(zipPaths) > 0 {
+		zipPath = zipPaths[0]
 	}
 
 	// 5. 若成品目录已存在，先将整个旧目录备份至 .agentpack/last-build-backup（最多保留 1 份）
+	emitProgress("正在同步更新发布目录...")
 	backupDir := ""
 	if st, statErr := os.Stat(releaseDir); statErr == nil && st.IsDir() {
 		bDir, bErr := backupExistingReleaseDir(projectDir, releaseDir)
@@ -322,6 +377,8 @@ func Build(projectDir string, opts Options) (*Result, error) {
 			return nil, fmt.Errorf("备份旧成品目录失败: %w", bErr)
 		}
 		backupDir = bDir
+		// 清理旧成品目录 .agents/bin/ 中不属于本次构建目标的残留平台二进制（防新旧 buildKey 错配）
+		cleanStalePlatformBins(releaseDir, cfg, targets)
 	}
 
 	// 6. 将临时目录中的新文件逐个移动覆盖到成品目录（不清空、不删除任何原有用户本地文件）
@@ -332,6 +389,7 @@ func Build(projectDir string, opts Options) (*Result, error) {
 	return &Result{
 		ReleaseDir:   releaseDir,
 		ZipPath:      zipPath,
+		ZipPaths:     zipPaths,
 		BackupDir:    backupDir,
 		BuildKey:     buildKey,
 		Stats:        bundle.Stats,
@@ -348,34 +406,69 @@ type buildTarget struct {
 	universalMac bool
 }
 
-func resolveTargets(target string) []buildTarget {
+func resolveTargets(target string) ([]buildTarget, error) {
 	canLipo := runtime.GOOS == "darwin" && hasLipo()
 	macArch := runtime.GOARCH
 	if runtime.GOOS != "darwin" {
 		macArch = "arm64"
 	}
 
-	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "mac":
-		return []buildTarget{{goos: "darwin", goarch: macArch, suffix: "-mac", universalMac: canLipo}}
-	case "win":
-		return []buildTarget{{goos: "windows", goarch: "amd64", suffix: "-win.exe"}}
-	case "linux":
-		return []buildTarget{{goos: "linux", goarch: "amd64", suffix: "-linux"}}
-	case "all":
-		return []buildTarget{
-			{goos: "darwin", goarch: macArch, suffix: "-mac", universalMac: canLipo},
-			{goos: "windows", goarch: "amd64", suffix: "-win.exe"},
-		}
-	default:
-		if runtime.GOOS == "windows" {
-			return []buildTarget{{goos: "windows", goarch: runtime.GOARCH, suffix: "-win.exe"}}
-		}
-		if runtime.GOOS == "linux" {
-			return []buildTarget{{goos: "linux", goarch: runtime.GOARCH, suffix: "-linux"}}
-		}
-		return []buildTarget{{goos: "darwin", goarch: runtime.GOARCH, suffix: "-mac"}}
+	raw := strings.TrimSpace(target)
+	if raw == "" {
+		raw = "native"
 	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '+' || r == '|'
+	})
+	if len(parts) == 0 {
+		parts = []string{"native"}
+	}
+
+	var out []buildTarget
+	indexByOS := map[string]int{}
+	addTarget := func(t buildTarget) {
+		if idx, exists := indexByOS[t.goos]; exists {
+			if t.universalMac && !out[idx].universalMac {
+				out[idx].universalMac = true
+			}
+			return
+		}
+		indexByOS[t.goos] = len(out)
+		out = append(out, t)
+	}
+
+	for _, p := range parts {
+		tok := strings.ToLower(strings.TrimSpace(p))
+		if tok == "" {
+			continue
+		}
+		switch tok {
+		case "native":
+			switch runtime.GOOS {
+			case "windows":
+				addTarget(buildTarget{goos: "windows", goarch: runtime.GOARCH, suffix: "-win.exe"})
+			case "linux":
+				addTarget(buildTarget{goos: "linux", goarch: runtime.GOARCH, suffix: "-linux"})
+			default:
+				addTarget(buildTarget{goos: "darwin", goarch: runtime.GOARCH, suffix: "-mac"})
+			}
+		case "mac", "darwin", "macos":
+			addTarget(buildTarget{goos: "darwin", goarch: macArch, suffix: "-mac", universalMac: canLipo})
+		case "win", "windows":
+			addTarget(buildTarget{goos: "windows", goarch: "amd64", suffix: "-win.exe"})
+		case "linux":
+			addTarget(buildTarget{goos: "linux", goarch: "amd64", suffix: "-linux"})
+		case "all":
+			addTarget(buildTarget{goos: "darwin", goarch: macArch, suffix: "-mac", universalMac: canLipo})
+			addTarget(buildTarget{goos: "windows", goarch: "amd64", suffix: "-win.exe"})
+		default:
+			return nil, fmt.Errorf("不支持的目标平台 %q，可选值：native | mac | win | linux | all（支持逗号组合，如 mac,win 或 mac,win,linux）", tok)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("未指定有效的目标平台，可选值：native | mac | win | linux | all")
+	}
+	return out, nil
 }
 
 func hasLipo() bool {
@@ -392,7 +485,7 @@ func buildUniversalMacCore(projectDir, coreSrcDir, outPath string, actions []con
 			if err != nil {
 				return false, err
 			}
-			if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
+			if err := writeActionsGenGo(coreSrcDir, builtActs); err != nil {
 				return false, err
 			}
 			return compileGoBinary(coreSrcDir, outPath, "darwin", runtime.GOARCH, obfuscateMode)
@@ -413,7 +506,7 @@ func buildUniversalMacCore(projectDir, coreSrcDir, outPath string, actions []con
 		if err != nil {
 			return false, err
 		}
-		if err := os.WriteFile(filepath.Join(coreSrcDir, "actions_gen.go"), []byte(generateActionsGo(builtActs)), 0644); err != nil {
+		if err := writeActionsGenGo(coreSrcDir, builtActs); err != nil {
 			return false, err
 		}
 		archOut := filepath.Join(tmpDir, "core-"+arch)
@@ -729,7 +822,57 @@ func syncPostBuildPackagedRoots(releaseDir string, publicAssets []config.Resolve
 	return os.WriteFile(wsPath, append(out, '\n'), 0644)
 }
 
+func platformZipTag(goos string) string {
+	switch goos {
+	case "darwin":
+		return "mac"
+	case "windows":
+		return "win"
+	case "linux":
+		return "linux"
+	default:
+		return goos
+	}
+}
+
+func cleanStalePlatformBins(releaseDir string, cfg *config.Config, targets []buildTarget) {
+	binDir := filepath.Join(releaseDir, ".agents", "bin")
+	entries, err := os.ReadDir(binDir)
+	if err != nil {
+		return
+	}
+	keep := map[string]bool{}
+	corePrefix := strings.TrimSpace(cfg.CoreCLI.BinaryPrefix)
+	if corePrefix == "" {
+		corePrefix = "core"
+	}
+	studioPrefix := strings.TrimSpace(cfg.StudioCLI.BinaryPrefix)
+	if studioPrefix == "" {
+		studioPrefix = "studio"
+	}
+	for _, t := range targets {
+		keep[corePrefix+t.suffix] = true
+		if cfg.StudioCLI.Enabled {
+			keep[studioPrefix+t.suffix] = true
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		isManagedBin := strings.HasPrefix(name, corePrefix+"-") || strings.HasPrefix(name, studioPrefix+"-")
+		if isManagedBin && !keep[name] {
+			_ = os.Remove(filepath.Join(binDir, name))
+		}
+	}
+}
+
 func createReleaseZip(releaseDir, zipPath string) error {
+	return createReleaseZipFiltered(releaseDir, zipPath, "", nil)
+}
+
+func createReleaseZipFiltered(releaseDir, zipPath, binSuffix string, overrides map[string][]byte) error {
 	_ = os.Remove(zipPath)
 	zf, err := os.Create(zipPath)
 	if err != nil {
@@ -752,6 +895,12 @@ func createReleaseZip(releaseDir, zipPath string) error {
 		if strings.HasPrefix(relSlash, ".agents/logs/") || strings.HasPrefix(relSlash, ".agents/cache/") || filepath.Base(relSlash) == ".DS_Store" {
 			return nil
 		}
+		// 分平台打包时仅保留匹配当前平台后缀的 .agents/bin/* 二进制
+		if binSuffix != "" && strings.HasPrefix(relSlash, ".agents/bin/") {
+			if !strings.HasSuffix(filepath.Base(relSlash), binSuffix) {
+				return nil
+			}
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -765,11 +914,16 @@ func createReleaseZip(releaseDir, zipPath string) error {
 		if strings.HasPrefix(header.Name, ".agents/bin/") && !strings.HasSuffix(strings.ToLower(header.Name), ".exe") {
 			header.SetMode(0755)
 		}
-		w, err := zw.CreateHeader(header)
-		if err != nil {
-			return err
+		raw, hasOverride := overrides[relSlash]
+		if !hasOverride {
+			raw, err = os.ReadFile(fullPath)
+			if err != nil {
+				return err
+			}
+		} else {
+			header.UncompressedSize64 = uint64(len(raw))
 		}
-		raw, err := os.ReadFile(fullPath)
+		w, err := zw.CreateHeader(header)
 		if err != nil {
 			return err
 		}

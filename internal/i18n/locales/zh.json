@@ -4,7 +4,7 @@
   "usage.init": "  agentpack [--lang zh|en] [--verbose] init [name]          初始化当前目录，或在当前目录下新建 <name> 工作区",
   "usage.check": "  agentpack [--lang zh|en] [--verbose] check [dir]          体检工作区（受管自愈、漂移检测、断链、密钥与动作校验）",
   "usage.build": "  agentpack [--lang zh|en] [--verbose] build [flags] [dir]  编译核心 CLI、预建个人定制区、打包 zip 并自动验收",
-  "usage.build_target": "    --target native|mac|win|all [--skip-verify]             目标平台（默认 native）；--skip-verify 跳过自动对账",
+  "usage.build_target": "    --target native|mac|win|linux|all[,...] [--split] [--skip-verify] 目标平台（默认 native，支持逗号组合如 mac,win）；--split 按平台拆分 zip；--skip-verify 跳过自动对账",
   "usage.verify": "  agentpack [--lang zh|en] [--verbose] verify [dir]         全面对账校验源码与成品包（漏打文件、解码路径、zip 与冒烟）",
   "usage.lang": "  agentpack lang [zh|en|auto]                               查看或设置本机全局默认语言（首次运行自动按系统语言初始化）",
   "usage.plugin_list": "  agentpack plugin list                                     列出所有内置 Agent 插件",

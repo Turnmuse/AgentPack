@@ -66,9 +66,12 @@ Reconciles managed entry blocks, verifies `.agents/llms.txt` coverage of `source
 
 ```bash
 agentpack build --target all
+
+# Optional: split into per-platform zip bundles (<name>-v<ver>-mac.zip, -win.zip, etc.)
+agentpack build --target mac,win --split
 ```
 
-Generates a clean `release/` directory and `my-workflow-v0.1.0-release.zip`:
+Generates a clean `release/` directory and `my-workflow-v0.1.0.zip` (or per-platform `-mac.zip` / `-win.zip` when `--split` is passed, each containing only that OS's binaries and entry commands):
 
 ```text
 release/

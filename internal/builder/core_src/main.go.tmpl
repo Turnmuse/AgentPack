@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -8,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1007,6 +1010,26 @@ func runAction(name string, args []string) int {
 
 	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
 		raw := decodeBytes(act.Key, act.Data)
+		if act.Compressed && len(raw) > 0 {
+			gr, gErr := gzip.NewReader(bytes.NewReader(raw))
+			if gErr != nil {
+				for i := range raw {
+					raw[i] = 0
+				}
+				appendLog("ERROR", fmt.Sprintf("decompress action binary failed: %v", gErr))
+				return 1
+			}
+			unpacked, rErr := io.ReadAll(gr)
+			_ = gr.Close()
+			for i := range raw {
+				raw[i] = 0
+			}
+			if rErr != nil {
+				appendLog("ERROR", fmt.Sprintf("read decompressed action binary failed: %v", rErr))
+				return 1
+			}
+			raw = unpacked
+		}
 		tmp, tmpErr := os.CreateTemp(cacheRelDir, act.Name+"-*.tmp")
 		if tmpErr != nil {
 			for i := range raw {

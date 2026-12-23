@@ -2,7 +2,7 @@
 title: AgentPack 使用与 API 参考手册（实时同步）
 applies_to: ["CLI 命令变更", "配置项变更", "插件规范变更", "核心 API 维护", "开发者与用户使用手册"]
 priority: must
-updated: 2026-12-16 02:25
+updated: 2026-12-21 20:30
 ---
 
 # AgentPack 使用与 API 参考手册
@@ -33,8 +33,8 @@ updated: 2026-12-16 02:25
 | :--- | :--- | :--- |
 | `agentpack init [name]` | `--verbose` / `-V`、`--lang zh\|en` | 不传参时初始化**当前目录**；传入 `<name>` 时新建 `./<name>` 工作区。创建受管 `AGENTS.md` + `CLAUDE.md`、`agentpack.json`、`source/`、`.agents/`，并将初始 `source/` 资产预登记进 `.agents/llms.txt` |
 | `agentpack check [dir]` | `--agent`、`--verbose` / `-V`、`--lang zh\|en` | 全量体检：受管区块自愈、`source/` 漏登 `llms.txt` 检测、`on_demand` 按需文档 `summary + when` 强制门禁与孤儿数据检测、按字符编译预切分评估（>5 页告警）、多级断链、密钥与动作检测 |
-| `agentpack build [flags] [dir]` | `--target native\|mac\|win\|linux\|all`、`--skip-verify`、`--agent`、`--lang zh\|en` | **安全 5 步非破坏性构建（AI 严禁未经开发者当轮明确要求擅自执行）**：先在同盘临时目录完整编译与执行 `hooks.postBuild` → 直接拿临时目录打包 100% 纯净 `.zip` → 若旧成品目录存在则整体备份至 `.agentpack/last-build-backup/`（最多保留 1 份，macOS 走 APFS 写时复制克隆）→ 将临时目录新文件逐个覆盖进成品目录（不清空、不删除任何本地用户文件）→ 清理临时目录并自动执行 `agentpack verify` 验收（`--skip-verify` 可应急跳过） |
-| `agentpack verify [dir]` | `--agent`、`--verbose` / `-V`、`--lang zh\|en` | **打包前后全量对账验收**：自动读取 `agentpack.json` 与 `public-assets` 定位源码与成品，4 维硬检——① `source/` 全量物理文件去向对账（防 `.tsx` 等组件静默漏打）+ `public-assets` 逐文件 SHA-256 校验；② 真机解码全部 `--load` 与 `--ap-doc`，校验短 ID、磁盘资产路径、零 `source/` 残留与零私密/绝对路径泄漏；③ 以纯净 `.zip` 为基准核对成品目录官方文件完整性及执行权限位（自动放行成品目录中保留的本地用户文件）；④ 成品 `core` / `studio` 实机冒烟测试 |
+| `agentpack build [flags] [dir]` | `--target native\|mac\|win\|linux\|all`（支持逗号/加号组合如 `mac,win`、`mac,win,linux` 或重复传 `--target`）、`--split`（按目标平台拆分独立 `.zip`）、`--skip-verify`、`--agent`、`--lang zh\|en` | **安全 5 步非破坏性构建（AI 严禁未经开发者当轮明确要求擅自执行）**：先在同盘临时目录完整编译与执行 `hooks.postBuild` → 直接拿临时目录打包 100% 纯净 `.zip`（默认合并为单包 `<name>-v<ver>.zip`；附加 `--split` 时按目标平台分别产出 `<name>-v<ver>-mac.zip` / `-win.zip` / `-linux.zip`，各包仅含对应平台二进制与单平台入口文档，共享同一构建密钥）→ 若旧成品目录存在则整体备份至 `.agentpack/last-build-backup/`（最多保留 1 份，macOS 走 APFS 写时复制克隆）→ 清理不属于本次目标的残留旧平台二进制并将临时目录新文件逐个覆盖进成品目录（不清空、不删除任何本地用户文件）→ 清理临时目录并自动执行 `agentpack verify` 验收（`--skip-verify` 可应急跳过） |
+| `agentpack verify [dir]` | `--agent`、`--verbose` / `-V`、`--lang zh\|en` | **打包前后全量对账验收**：自动读取 `agentpack.json` 与 `public-assets` 定位源码与成品（自动识别合并单包或 `--split` 拆分的 `-mac.zip` / `-win.zip` / `-linux.zip`），4 维硬检——① `source/` 全量物理文件去向对账（防 `.tsx` 等组件静默漏打）+ `public-assets` 逐文件 SHA-256 校验；② 真机解码全部 `--load` 与 `--ap-doc`，校验短 ID、磁盘资产路径、零 `source/` 残留与零私密/绝对路径泄漏；③ 以纯净 `.zip` 为基准核对成品目录官方文件完整性及执行权限位（自动放行成品目录中保留的本地用户文件）；④ 成品 `core` / `studio` 实机冒烟测试 |
 | `agentpack lang [zh\|en\|auto]` | 无 | 查看或设置本机全局默认语言（`~/.agentpack/config.json`）。优先级：`--lang` > `agentpack.json` 的 `locale` > 全局配置 > 系统语言 |
 | `agentpack plugin list` | 无 | 列出全部内置插件及其 `audience` 与默认启用标签 |
 | `agentpack plugin check` | 无 | 校验全部内置插件：`plugin.json` 合法性、框架保留路径硬拦截、`rules/` 零相对路径断链 |

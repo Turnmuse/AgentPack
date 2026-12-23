@@ -4,7 +4,7 @@
   "usage.init": "  agentpack [--lang zh|en] [--verbose] init [name]          Initialize cwd or create ./<name> workspace",
   "usage.check": "  agentpack [--lang zh|en] [--verbose] check [dir]          Inspect workspace (reconcile, drift, links, secrets, actions)",
   "usage.build": "  agentpack [--lang zh|en] [--verbose] build [flags] [dir]  Build core CLI, user custom zone, zip & auto-verify",
-  "usage.build_target": "    --target native|mac|win|all [--skip-verify]             Target platform (default: native); --skip-verify skips post-build verify",
+  "usage.build_target": "    --target native|mac|win|linux|all[,...] [--split] [--skip-verify] Target platform(s) (default: native; e.g. mac,win); --split emits per-platform zips",
   "usage.verify": "  agentpack [--lang zh|en] [--verbose] verify [dir]         Verify source vs built package (dropped files, decoded paths, zip & smoke)",
   "usage.lang": "  agentpack lang [zh|en|auto]                               Show or set global default language (auto-detected on first run)",
   "usage.plugin_list": "  agentpack plugin list                                     List all built-in Agent plugins",

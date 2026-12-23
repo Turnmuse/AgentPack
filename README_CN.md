@@ -69,9 +69,12 @@ agentpack check
 
 ```bash
 agentpack build --target all
+
+# 可选：按平台拆分打包为独立压缩包（各自仅含对应平台二进制与入口文档，体积更小）
+agentpack build --target mac,win --split
 ```
 
-在 `release/` 生成开箱即用的纯净目录并自动打包 `my-workflow-v0.1.0-release.zip`（自动过滤本地测试日志与缓存）：
+在 `release/` 生成开箱即用的纯净目录并自动打包 `my-workflow-v0.1.0.zip`（加 `--split` 时分别产出 `-mac.zip` / `-win.zip` 等独立包，自动过滤本地测试日志与缓存）：
 
 ```text
 release/

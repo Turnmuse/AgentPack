@@ -72,6 +72,12 @@ var (
 
 // Run 自动读取项目 agentpack.json 与 public-assets，对成品目录、压缩包与编译后 CLI 执行 4 维全面对账验收。
 func Run(projectDir string) (*Report, error) {
+	return RunWithZips(projectDir, nil)
+}
+
+// RunWithZips 允许显式传入本次构建产出的一个或多个压缩包（支持 --split 分平台打包）；
+// 若 zipPaths 为空，则默认检查 <pkgName>.zip，不存在时自动探测 <pkgName>-{mac,win,linux}.zip。
+func RunWithZips(projectDir string, zipPaths []string) (*Report, error) {
 	absDir, err := filepath.Abs(projectDir)
 	if err != nil {
 		return nil, err
@@ -86,13 +92,41 @@ func Run(projectDir string) (*Report, error) {
 	}
 
 	pkgName := cfg.PackageDirName()
-	releaseDir := filepath.Join(absDir, filepath.FromSlash(cfg.ReleaseDir), pkgName)
-	zipPath := filepath.Join(absDir, filepath.FromSlash(cfg.ReleaseDir), pkgName+".zip")
+	releaseBase := filepath.Join(absDir, filepath.FromSlash(cfg.ReleaseDir))
+	releaseDir := filepath.Join(releaseBase, pkgName)
+	defaultZip := filepath.Join(releaseBase, pkgName+".zip")
+
+	var targetZips []string
+	isSplit := false
+	if len(zipPaths) > 0 {
+		targetZips = append(targetZips, zipPaths...)
+		for _, zp := range targetZips {
+			if filepath.Base(zp) != pkgName+".zip" {
+				isSplit = true
+				break
+			}
+		}
+	} else if st, err := os.Stat(defaultZip); err == nil && !st.IsDir() {
+		targetZips = []string{defaultZip}
+	} else {
+		for _, tag := range []string{"mac", "win", "linux"} {
+			cand := filepath.Join(releaseBase, pkgName+"-"+tag+".zip")
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				targetZips = append(targetZips, cand)
+				isSplit = true
+			}
+		}
+	}
+
+	primaryZip := defaultZip
+	if len(targetZips) > 0 {
+		primaryZip = targetZips[0]
+	}
 
 	rep := &Report{
 		Stats: Stats{
 			ReleaseDir: releaseDir,
-			ZipPath:    zipPath,
+			ZipPath:    primaryZip,
 		},
 	}
 
@@ -100,8 +134,8 @@ func Run(projectDir string) (*Report, error) {
 		rep.add("ERROR", "MISSING_RELEASE_DIR", releaseDir, "未找到打包成品目录，请先运行 `agentpack build`")
 		return rep, nil
 	}
-	if st, err := os.Stat(zipPath); err != nil || st.IsDir() {
-		rep.add("ERROR", "MISSING_ZIP", zipPath, "未找到成品压缩包 .zip，请先运行 `agentpack build`")
+	if len(targetZips) == 0 {
+		rep.add("ERROR", "MISSING_ZIP", defaultZip, "未找到成品压缩包 .zip，请先运行 `agentpack build`")
 	}
 
 	// 从成品 AGENTS.md 中提取真实构建密钥 --k
@@ -120,8 +154,12 @@ func Run(projectDir string) (*Report, error) {
 	verifySourceAndPublicAssets(absDir, cfg, bundle, releaseDir, rep)
 
 	// 维度 3（置于运行二进制前执行，避免运行时生成的日志干扰）：成品目录 vs .zip 一致性与可执行权限核对
-	if _, err := os.Stat(zipPath); err == nil {
-		verifyReleaseZip(releaseDir, zipPath, rep)
+	for _, zp := range targetZips {
+		if _, err := os.Stat(zp); err == nil {
+			verifyReleaseZip(releaseDir, zp, isSplit, rep)
+		} else {
+			rep.add("ERROR", "MISSING_ZIP", zp, "未找到声明的成品压缩包 .zip")
+		}
 	}
 
 	// 维度 2 & 维度 4：真机解码全量路径自洽核对 + 成品 CLI 实机冒烟测试
@@ -232,7 +270,7 @@ func verifySourceAndPublicAssets(
 	}
 }
 
-func verifyReleaseZip(releaseDir, zipPath string, rep *Report) {
+func verifyReleaseZip(releaseDir, zipPath string, isSplit bool, rep *Report) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		rep.add("ERROR", "ZIP_OPEN_FAIL", zipPath, fmt.Sprintf("无法打开成品压缩包: %v", err))
@@ -248,7 +286,7 @@ func verifyReleaseZip(releaseDir, zipPath string, rep *Report) {
 		}
 		zipFiles[name] = f
 	}
-	rep.Stats.ZipEntries = len(zipFiles)
+	rep.Stats.ZipEntries += len(zipFiles)
 
 	var zipKeys []string
 	for k := range zipFiles {
@@ -269,7 +307,9 @@ func verifyReleaseZip(releaseDir, zipPath string, rep *Report) {
 			rep.add("WARN", "ZIP_EXTRA_FILE", rel, "成品 .zip 中存在成品目录已移除的文件，建议重新运行 `agentpack build`")
 			continue
 		}
-		if uint64(info.Size()) != zf.UncompressedSize64 {
+		// 分平台 zip 中的受管入口文档仅渲染单平台指令，允许与全平台成品目录字节数不同
+		isSplitEntryDoc := isSplit && (rel == "AGENTS.md" || rel == "CLAUDE.md" || rel == ".agents/AGENTS.md")
+		if !isSplitEntryDoc && uint64(info.Size()) != zf.UncompressedSize64 {
 			rep.add("ERROR", "ZIP_SIZE_MISMATCH", rel, fmt.Sprintf("成品目录大小 (%dB) 与 .zip 内大小 (%dB) 不一致", info.Size(), zf.UncompressedSize64))
 		}
 		if strings.HasPrefix(rel, ".agents/bin/") && !strings.HasSuffix(strings.ToLower(rel), ".exe") {
